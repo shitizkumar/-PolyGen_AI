@@ -7,6 +7,7 @@ Providers are explicitly selected; there is no default synthetic fallback.
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Callable
 from uuid import uuid4
 
 from backend.config import ARTIFACTS_DIR
@@ -15,11 +16,24 @@ from texture_engine.providers import TextureProvider, TextureRequest, TextureRes
 from texture_engine.validation import TextureError, TextureValidationError, validate_png
 
 
+class InvalidTextureMesh(TextureValidationError):
+    """The mesh is unsuitable for texturing."""
+
+
+class TextureProviderError(TextureError):
+    """The provider failed to return a usable PNG."""
+
+
 class TextureEngine:
     def __init__(
-        self, provider: TextureProvider, output_dir: Path = ARTIFACTS_DIR / "textures"
+        self,
+        provider: TextureProvider,
+        output_dir: Path = ARTIFACTS_DIR / "textures",
+        *,
+        mesh_validator: Callable[[Path], object] = validate_mesh_file,
     ):
         self.provider = provider
+        self.mesh_validator = mesh_validator
         # This directory is trusted application configuration, never prompt input.
         self.output_dir = Path(output_dir).resolve()
 
@@ -31,14 +45,14 @@ class TextureEngine:
             raise TextureValidationError("Depth-conditioned ControlNet is not implemented.")
         try:
             mesh_path = Path(mesh_path).resolve(strict=True)
-            validate_mesh_file(mesh_path)
+            self.mesh_validator(mesh_path)
         except (OSError, ValueError) as exc:
-            raise TextureValidationError("An existing, valid mesh is required.") from exc
+            raise InvalidTextureMesh("An existing, valid mesh is required.") from exc
         request = TextureRequest(prompt, mesh_path, depth_map_path)
         try:
             data = self.provider.generate(request)
         except Exception as exc:
-            raise TextureError(f"Texture provider '{self.provider.name}' failed.") from exc
+            raise TextureProviderError(f"Texture provider '{self.provider.name}' failed.") from exc
         width, height = validate_png(data)
         # A fixed prefix and UUID prevent prompt traversal, reserved names and
         # collisions. Linking the complete file refuses existing destinations.

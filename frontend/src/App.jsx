@@ -21,18 +21,24 @@ class PreviewBoundary extends Component {
 
 function App() {
   const [backendStatus, setBackendStatus] = useState("Checking...");
-  const [generationStatus, setGenerationStatus] = useState({
-    available: false,
-    message: "Checking generation availability...",
-  });
+  const [providers, setProviders] = useState([]);
+  const [provider, setProvider] = useState("demo");
   const [prompt, setPrompt] = useState("");
   const [objSource, setObjSource] = useState(null);
+  const [objRevision, setObjRevision] = useState(0);
+  const [readingObj, setReadingObj] = useState(false);
   const [fileName, setFileName] = useState("");
   const [fileError, setFileError] = useState("");
+  const [generating, setGenerating] = useState(false);
+  const [generationMessage, setGenerationMessage] = useState("");
+  const [generationError, setGenerationError] = useState("");
   const [glbFiles, setGlbFiles] = useState([]);
   const [glbName, setGlbName] = useState("");
   const [glbError, setGlbError] = useState(false);
   const glbUrl = glbName ? `${GLB_ENDPOINT}/${encodeURIComponent(glbName)}` : null;
+  const exportOptions = glbName && !glbFiles.includes(glbName)
+    ? [...glbFiles, glbName]
+    : glbFiles;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -44,7 +50,6 @@ function App() {
         const files = await response.json();
         if (controller.signal.aborted) return;
         setGlbFiles(files);
-        setGlbName((name) => files.includes(name) ? name : "");
         setGlbError(false);
       } catch {
         if (!controller.signal.aborted) setGlbError(true);
@@ -80,27 +85,21 @@ function App() {
           setBackendStatus("Online");
         }
 
-        const statusResponse = await fetch("/api/generation/status");
+        const statusResponse = await fetch("/api/generation/texture/providers");
 
         if (!statusResponse.ok) {
           throw new Error("Generation status unavailable");
         }
 
-        const generation = await statusResponse.json();
+        const available = await statusResponse.json();
 
         if (active) {
-          setGenerationStatus({
-            available: generation.available === true,
-            message: generation.message,
-          });
+          setProviders(available);
         }
       } catch {
         if (active) {
           setBackendStatus("Offline");
-          setGenerationStatus({
-            available: false,
-            message: "Generation service is unavailable.",
-          });
+          setProviders([]);
         }
       }
     }
@@ -118,6 +117,7 @@ function App() {
     const file = event.target.files?.[0];
 
     if (!file) return;
+    event.target.value = "";
 
     setFileError("");
 
@@ -127,10 +127,11 @@ function App() {
     }
 
     if (file.size > MAX_OBJ_SIZE) {
-      setFileError("OBJ files must be smaller than 10 MB.");
+      setFileError("OBJ files must be at most 10 MiB.");
       return;
     }
 
+    setReadingObj(true);
     try {
       const content = await file.text();
 
@@ -139,10 +140,40 @@ function App() {
       }
 
       setObjSource(content);
+      setObjRevision((revision) => revision + 1);
       setFileName(file.name);
       setGlbName("");
     } catch (error) {
       setFileError(error.message);
+    } finally {
+      setReadingObj(false);
+    }
+  }
+
+  async function handleGenerate(event) {
+    event.preventDefault();
+    if (generating || readingObj || !objSource || !providers.includes(provider)) return;
+
+    setGenerating(true);
+    setGenerationError("");
+    setGenerationMessage("Generating texture and exporting GLB…");
+    try {
+      const response = await fetch("/api/generation/texture", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: prompt.trim(), obj_source: objSource, provider }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result) {
+        throw new Error(result?.detail || "Could not generate the textured GLB.");
+      }
+      setGlbName(result.filename);
+      setGenerationMessage(result.is_demo ? "Demo GLB ready." : "Textured GLB ready.");
+    } catch (error) {
+      setGenerationMessage("");
+      setGenerationError(error.message);
+    } finally {
+      setGenerating(false);
     }
   }
 
@@ -166,28 +197,45 @@ function App() {
 
       <section className="workspace">
         <div className="prompt-panel">
-          <h2>Text-to-3D Generator</h2>
-          <p>Describe the 3D asset you want to create.</p>
-
-          <textarea
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-            placeholder="A medieval sword with a glowing blue gemstone..."
-            rows={5}
-            maxLength={500}
-          />
-
-          <button
-            type="button"
-            disabled
-            title="AI generation is not configured yet"
-          >
-            Generate 3D Asset
-          </button>
-
-          <p className="generation-message">
-            {generationStatus.message}
-          </p>
+          <h2>Textured GLB Generator</h2>
+          <form className="texture-form" onSubmit={handleGenerate} aria-busy={generating}>
+            <label htmlFor="texture-prompt">Describe the texture for your OBJ</label>
+            <textarea
+              id="texture-prompt"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder="Weathered blue ceramic with copper accents"
+              rows={3}
+              maxLength={500}
+              disabled={generating}
+            />
+            <label htmlFor="texture-provider">Texture provider</label>
+            <select
+              id="texture-provider"
+              value={provider}
+              onChange={(event) => setProvider(event.target.value)}
+              disabled={generating}
+            >
+              <option value="demo">Offline demo (solid color)</option>
+              {providers.includes("stable-diffusion") && (
+                <option value="stable-diffusion">Stable Diffusion</option>
+              )}
+              {provider === "stable-diffusion" && !providers.includes(provider) && (
+                <option value="stable-diffusion" disabled>Stable Diffusion unavailable</option>
+              )}
+            </select>
+            {!objSource && <p>Select an OBJ below to generate a GLB.</p>}
+            <button
+              type="submit"
+              disabled={generating || readingObj || !objSource ||
+                prompt.trim().length < 3 || !providers.includes(provider)}
+            >
+              Generate Textured GLB
+            </button>
+          </form>
+          {generating && <progress className="generation-progress" aria-label="GLB generation" />}
+          <p className="generation-message" role="status">{generationMessage}</p>
+          {generationError && <p role="alert">{generationError}</p>}
 
           <div className="upload-section">
             <h3>Preview an OBJ Model</h3>
@@ -197,6 +245,7 @@ function App() {
               type="file"
               accept=".obj"
               onChange={handleObjUpload}
+              disabled={generating || readingObj}
             />
 
             {fileName && <p>Loaded: {fileName}</p>}
@@ -205,6 +254,7 @@ function App() {
             <button
               type="button"
               className="secondary-button"
+              disabled={generating || readingObj}
               onClick={() => {
                 setObjSource(null);
                 setGlbName("");
@@ -223,8 +273,8 @@ function App() {
               value={glbName}
               onChange={(event) => setGlbName(event.target.value)}
             >
-              <option value="">{glbFiles.length ? "Select a GLB" : "No GLBs available"}</option>
-              {glbFiles.map((name) => <option key={name} value={name}>{name}</option>)}
+              <option value="">{exportOptions.length ? "Select a GLB" : "No GLBs available"}</option>
+              {exportOptions.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
             {glbError && <p role="status">Could not load the GLB export list.</p>}
             {glbUrl && <p><a href={`${glbUrl}?download=true`} download={glbName}>Download GLB</a></p>}
@@ -235,13 +285,9 @@ function App() {
           <h2>3D Preview</h2>
 
           <div className="viewer">
-            {glbUrl ? (
-              <PreviewBoundary key={glbUrl}>
-                <ModelViewer glbUrl={glbUrl} />
-              </PreviewBoundary>
-            ) : (
-              <ModelViewer objSource={objSource} />
-            )}
+            <PreviewBoundary key={glbUrl ?? (objSource ? objRevision : "sample")}>
+              <ModelViewer glbUrl={glbUrl} objSource={objSource} />
+            </PreviewBoundary>
           </div>
 
           <p>Left drag: Rotate | Right drag: Pan | Scroll: Zoom</p>

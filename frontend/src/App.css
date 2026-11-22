@@ -55,8 +55,8 @@ header p {
 .prompt-panel textarea {
   display: block;
   width: 100%;
-  min-height: 170px;
-  margin-top: 24px;
+  min-height: 100px;
+  margin: 10px 0 16px;
   padding: 18px;
   border-radius: 12px;
   border: 1px solid #53618d;
@@ -80,7 +80,11 @@ header p {
   font-size: 15px;
   font-weight: 700;
   background: linear-gradient(90deg, #6f45a8, #345a9e);
-  opacity: 0.75;
+  cursor: pointer;
+}
+
+.prompt-panel button:disabled {
+  opacity: 0.65;
   cursor: not-allowed;
 }
 
@@ -155,6 +159,16 @@ header p {
   line-height: 1.5;
 }
 
+.generation-message:empty {
+  margin: 0;
+}
+
+.generation-progress {
+  width: 100%;
+  margin-top: 12px;
+  accent-color: #a99aff;
+}
+
 .upload-section {
   margin-top: 28px;
   padding-top: 20px;
@@ -183,6 +197,7 @@ header p {
   cursor: pointer;
 }
 
+.texture-form select,
 .upload-section select {
   display: block;
   width: 100%;

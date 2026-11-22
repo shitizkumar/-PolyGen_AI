@@ -1,4 +1,8 @@
-﻿from pydantic import BaseModel, Field, field_validator
+﻿from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+TextureMode = Literal["demo", "stable-diffusion"]
 
 
 class PromptRequest(BaseModel):
@@ -21,6 +25,21 @@ class GenerationResponse(BaseModel):
     status: str
     message: str
     model_path: str | None = None
+
+
+class TextureGenerationRequest(PromptRequest):
+    model_config = ConfigDict(extra="forbid")
+
+    obj_source: str = Field(min_length=1)
+    provider: TextureMode = "demo"
+
+
+class TextureGenerationResponse(BaseModel):
+    filename: str
+    preview_url: str
+    download_url: str
+    provider: str
+    is_demo: bool
 
 
 class HealthResponse(BaseModel):
