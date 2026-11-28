@@ -1,9 +1,9 @@
-import { Suspense, useMemo, useRef, useState } from "react";
-import { Canvas, useLoader } from "@react-three/fiber";
-import { OrbitControls } from "@react-three/drei";
-import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { Box3, MeshStandardMaterial, Vector3 } from "three";
+import { lazy, Suspense, useRef, useState } from "react";
+import { Canvas } from "@react-three/fiber";
+import { OrbitControls } from "@react-three/drei/core/OrbitControls.js";
+
+const ObjModel = lazy(() => import("./ObjModel"));
+const GlbModel = lazy(() => import("./GlbModel"));
 
 function SampleModel() {
   return (
@@ -15,68 +15,6 @@ function SampleModel() {
         roughness={0.3}
       />
     </mesh>
-  );
-}
-
-function ObjModel({ source }) {
-  const model = useMemo(() => {
-    const object = new OBJLoader().parse(source);
-
-    const bounds = new Box3().setFromObject(object);
-    const size = bounds.getSize(new Vector3());
-    const center = bounds.getCenter(new Vector3());
-
-    const maxDimension = Math.max(size.x, size.y, size.z);
-
-    if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
-      throw new Error("The OBJ file has no usable geometry.");
-    }
-
-    object.position.sub(center);
-
-    object.traverse((child) => {
-      if (child.isMesh) {
-        child.material = new MeshStandardMaterial({
-          color: "#a5b4fc",
-          metalness: 0.2,
-          roughness: 0.65,
-          side: 2,
-        });
-      }
-    });
-
-    return {
-      object,
-      scale: 2.8 / maxDimension,
-    };
-  }, [source]);
-
-  return (
-    <primitive
-      object={model.object}
-      scale={model.scale}
-    />
-  );
-}
-
-function GlbModel({ url }) {
-  const { scene } = useLoader(GLTFLoader, url);
-  const { center, scale } = useMemo(() => {
-    const bounds = new Box3().setFromObject(scene);
-    const size = bounds.getSize(new Vector3());
-    const maxDimension = Math.max(size.x, size.y, size.z);
-    if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
-      throw new Error("The GLB file has no usable geometry.");
-    }
-    return { center: bounds.getCenter(new Vector3()).negate(), scale: 2.8 / maxDimension };
-  }, [scene]);
-
-  return (
-    <group scale={scale}>
-      <group position={center}>
-        <primitive object={scene} />
-      </group>
-    </group>
   );
 }
 

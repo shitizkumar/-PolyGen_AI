@@ -10,8 +10,9 @@ from tempfile import NamedTemporaryFile
 from typing import Callable
 from uuid import uuid4
 
-from backend.config import ARTIFACTS_DIR
-from generation_engine.text_to_3d import normalize_prompt, validate_mesh_file
+from polygen_core import ARTIFACTS_DIR
+from mesh_processing.validation import validate_mesh_file
+from polygen_core import normalize_prompt
 from texture_engine.providers import TextureProvider, TextureRequest, TextureResult
 from texture_engine.validation import TextureError, TextureValidationError, validate_png
 

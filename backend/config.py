@@ -1,7 +1,5 @@
-﻿from pathlib import Path
+from polygen_core import ARTIFACTS_DIR as ARTIFACTS_DIR
+from polygen_core import MAX_PROMPT_LENGTH as MAX_PROMPT_LENGTH
+from polygen_core import PROJECT_ROOT as PROJECT_ROOT
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"
-
-MAX_PROMPT_LENGTH = 500
 DEFAULT_MODEL_NAME = "shap-e"

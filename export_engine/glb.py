@@ -1,6 +1,7 @@
 """Export a UV-mapped OBJ and a PNG as a self-contained GLB."""
 
 import json
+import os
 import re
 import struct
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from trimesh.exchange.gltf import export_glb
 from trimesh.visual.material import PBRMaterial
 from trimesh.visual.texture import TextureVisuals
 
-from backend.config import ARTIFACTS_DIR
+from polygen_core import ARTIFACTS_DIR
 from mesh_processing import load_uv_mesh
 from texture_engine.validation import MAX_PNG_BYTES, validate_png
 
@@ -103,10 +104,29 @@ def export_textured_glb(
     mesh_path: Path, texture_path: Path, output_dir: Path = GLB_EXPORT_DIR
 ) -> TexturedGlb:
     """Validate a textured GLB and publish it with a same-filesystem rename."""
-    mesh = load_uv_mesh(mesh_path)
+    return export_prepared_glb(load_uv_mesh(mesh_path), texture_path, output_dir)
+
+
+def job_glb_path(output_dir: Path, job_id: str) -> Path:
+    filename = f"asset_{job_id}.glb"
+    if not GLB_FILENAME.fullmatch(filename):
+        raise ValueError("Invalid GLB job identifier.")
+    return Path(output_dir) / filename
+
+
+def export_prepared_glb(
+    mesh: trimesh.Trimesh, texture_path: Path, output_dir: Path, *, job_id: str | None = None
+) -> TexturedGlb:
+    """Export a mesh already validated and UV-mapped by load_uv_mesh."""
     with Path(texture_path).open("rb") as texture_file:
         png = texture_file.read(MAX_PNG_BYTES + 1)
     validate_png(png)
+    # Accumulate corner-angle weights directly instead of the per-vertex
+    # face scan used by Trimesh when its optional sparse backend is absent.
+    normals = np.zeros_like(mesh.vertices)
+    weighted = mesh.face_normals[:, None, :] * mesh.face_angles[:, :, None]
+    np.add.at(normals, mesh.faces.ravel(), weighted.reshape(-1, 3))
+    mesh.vertex_normals = trimesh.util.unitize(normals)
     mesh.visual = TextureVisuals(
         uv=mesh.visual.uv,
         material=PBRMaterial(
@@ -119,7 +139,7 @@ def export_textured_glb(
 
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    destination = output_dir / f"asset_{uuid4().hex}.glb"
+    destination = job_glb_path(output_dir, job_id or uuid4().hex)
     with TemporaryDirectory(dir=output_dir) as staging:
         staged = Path(staging) / destination.name
         def embed(buffers, tree):
@@ -136,5 +156,12 @@ def export_textured_glb(
             tree_postprocessor=trim_image_view,
         ))
         _validate_round_trip(staged, mesh, png)
-        staged.replace(destination)
+        if job_id is None:
+            staged.replace(destination)
+        else:
+            try:
+                os.link(staged, destination)
+            except FileExistsError:
+                if destination.is_symlink() or not destination.is_file():
+                    raise
     return TexturedGlb(destination)

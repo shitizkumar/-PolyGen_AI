@@ -2,25 +2,9 @@ import re
 from pathlib import Path
 from uuid import uuid4
 
-import numpy as np
-import trimesh
-
-from backend.config import ARTIFACTS_DIR, MAX_PROMPT_LENGTH
+from mesh_processing.validation import validate_mesh_file as validate_mesh_file
+from polygen_core import ARTIFACTS_DIR, normalize_prompt as normalize_prompt
 from generation_engine.model_loader import load_shap_e_models
-
-
-def normalize_prompt(prompt: str) -> str:
-    if not isinstance(prompt, str):
-        raise ValueError("Prompt must be a string.")
-
-    prompt = prompt.strip()
-
-    if not 3 <= len(prompt) <= MAX_PROMPT_LENGTH:
-        raise ValueError(
-            f"Prompt must contain between 3 and {MAX_PROMPT_LENGTH} characters."
-        )
-
-    return prompt
 
 
 def build_output_path(prompt: str, output_dir: Path = ARTIFACTS_DIR) -> Path:
@@ -29,36 +13,6 @@ def build_output_path(prompt: str, output_dir: Path = ARTIFACTS_DIR) -> Path:
     slug = slug[:40] or "generated_asset"
     filename = f"{slug}_{uuid4().hex[:8]}.obj"
     return Path(output_dir) / filename
-
-
-def validate_mesh_file(mesh_path: Path) -> dict[str, int]:
-    """Validate that an exported file contains usable mesh geometry."""
-    mesh_path = Path(mesh_path)
-
-    if not mesh_path.is_file() or mesh_path.stat().st_size == 0:
-        raise ValueError("Mesh file is missing or empty.")
-
-    try:
-        mesh = trimesh.load(mesh_path, force="mesh", process=False)
-    except Exception as exc:
-        raise ValueError("Unable to load the exported mesh.") from exc
-
-    if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
-        raise ValueError("Mesh must contain vertices and faces.")
-
-    if not np.isfinite(mesh.vertices).all():
-        raise ValueError("Mesh contains invalid vertex coordinates.")
-
-    if not np.isfinite(mesh.bounds).all():
-        raise ValueError("Mesh contains invalid bounds.")
-
-    if (mesh.extents <= 0).any():
-        raise ValueError("Mesh must have non-zero dimensions on all axes.")
-
-    return {
-        "vertex_count": len(mesh.vertices),
-        "face_count": len(mesh.faces),
-    }
 
 
 def generate_mesh(prompt: str, output_dir: Path = ARTIFACTS_DIR) -> Path:
@@ -76,7 +30,7 @@ def generate_mesh(prompt: str, output_dir: Path = ARTIFACTS_DIR) -> Path:
         diffusion=models.diffusion,
         guidance_scale=15.0,
         model_kwargs={"texts": [prompt]},
-        progress=True,
+        progress=False,
         clip_denoised=True,
         use_fp16=models.device.type == "cuda",
         use_karras=True,
@@ -86,7 +40,7 @@ def generate_mesh(prompt: str, output_dir: Path = ARTIFACTS_DIR) -> Path:
         s_churn=0,
     )
 
-    if not latents:
+    if len(latents) == 0:
         raise RuntimeError("Shap-E did not return a generated latent.")
 
     mesh = decode_latent_mesh(models.transmitter, latents[0]).tri_mesh()

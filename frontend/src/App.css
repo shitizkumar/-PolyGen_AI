@@ -257,3 +257,7 @@ header p {
 .viewer-toolbar button:hover {
   background: #35466d;
 }
+
+.viewer-placeholder {
+  min-height: 1px;
+}

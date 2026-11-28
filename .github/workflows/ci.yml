@@ -1,0 +1,89 @@
+name: CI
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-production.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked runtime and test dependencies
+        run: python -m pip install -r requirements-production.txt pytest==9.2.0 httpx2==2.16.2
+      - name: Run backend tests
+        run: python -m pytest -q
+      - name: Audit Python runtime
+        run: |
+          python -m pip install pip-audit
+          python -m pip_audit --strict -r requirements-production.txt
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Lint, build and audit frontend
+        working-directory: frontend
+        run: |
+          npm run lint
+          npm run build
+          npm audit --audit-level=high
+      - name: Exercise upload, preview and download in Chromium
+        working-directory: frontend
+        env:
+          POLYGEN_BROWSER: /usr/bin/google-chrome
+        run: npm run test:browser
+
+  deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke-test Compose deployment
+        shell: bash
+        run: |
+          export POLYGEN_BASIC_USERNAME=ci
+          password="$(openssl rand -hex 20)"
+          export POLYGEN_BASIC_PASSWORD_HASH="$(docker run --rm caddy:2-alpine caddy hash-password --plaintext "$password")"
+          docker compose config --quiet
+          docker compose up --build --wait --wait-timeout 120
+          base=http://127.0.0.1:8080
+          curl --retry 5 --retry-connrefused -fsS -u "ci:$password" "$base/api/ready"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/health")" = 401
+          curl -fsS -u "ci:$password" "$base/" | grep -q '<div id="root"></div>'
+          asset="$(curl -fsS -u "ci:$password" -H 'Content-Type: application/json' \
+            --data '{"prompt":"blue ceramic","provider":"demo","obj_source":"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"}' \
+            "$base/api/generation/texture")"
+          download="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["download_url"])' <<< "$asset")"
+          curl -fsS -u "ci:$password" "$base/api$download" | python3 -c 'import sys; assert sys.stdin.buffer.read()[:4] == b"glTF"'
+          job_id="${download##*/asset_}"
+          job_id="${job_id%%.glb*}"
+          docker compose restart api
+          curl --retry 12 --retry-delay 1 --retry-connrefused -fsS -u "ci:$password" "$base/api/ready"
+          curl -fsS -u "ci:$password" "$base/api/generation/jobs/$job_id" |
+            python3 -c 'import json,sys; assert json.load(sys.stdin)["status"] == "succeeded"'
+      - name: Collect service logs
+        if: failure()
+        env:
+          POLYGEN_BASIC_USERNAME: ci
+          POLYGEN_BASIC_PASSWORD_HASH: placeholder
+        run: docker compose logs
+
+      - name: Remove disposable CI containers and volumes
+        if: always()
+        env:
+          POLYGEN_BASIC_USERNAME: ci
+          POLYGEN_BASIC_PASSWORD_HASH: placeholder
+        run: docker compose down --volumes --remove-orphans

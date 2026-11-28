@@ -1,6 +1,8 @@
-import { Component, useEffect, useState } from "react";
-import ModelViewer from "./components/ModelViewer";
+import { Component, lazy, Suspense, useEffect, useRef, useState } from "react";
+import { generateTexturedGlb } from "./textureJobs";
 import "./App.css";
+
+const ModelViewer = lazy(() => import("./components/ModelViewer"));
 
 const MAX_OBJ_SIZE = 10 * 1024 * 1024;
 const GLB_ENDPOINT = "/api/artifacts/glb";
@@ -19,6 +21,34 @@ class PreviewBoundary extends Component {
   }
 }
 
+function DeferredViewer({ glbUrl, objSource }) {
+  const placeholder = useRef(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver !== "function");
+  const needed = visible || Boolean(glbUrl || objSource);
+
+  useEffect(() => {
+    if (needed) return;
+    const container = placeholder.current;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "160px" });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [needed]);
+
+  if (!needed) {
+    return <div ref={placeholder} className="viewer-placeholder" aria-hidden="true" />;
+  }
+  return (
+    <Suspense fallback={<p role="status">Loading 3D preview...</p>}>
+      <ModelViewer glbUrl={glbUrl} objSource={objSource} />
+    </Suspense>
+  );
+}
+
 function App() {
   const [backendStatus, setBackendStatus] = useState("Checking...");
   const [providers, setProviders] = useState([]);
@@ -30,6 +60,7 @@ function App() {
   const [fileName, setFileName] = useState("");
   const [fileError, setFileError] = useState("");
   const [generating, setGenerating] = useState(false);
+  const generationRequest = useRef(null);
   const [generationMessage, setGenerationMessage] = useState("");
   const [generationError, setGenerationError] = useState("");
   const [glbFiles, setGlbFiles] = useState([]);
@@ -113,6 +144,8 @@ function App() {
     };
   }, []);
 
+  useEffect(() => () => generationRequest.current?.abort(), []);
+
   async function handleObjUpload(event) {
     const file = event.target.files?.[0];
 
@@ -152,28 +185,28 @@ function App() {
 
   async function handleGenerate(event) {
     event.preventDefault();
-    if (generating || readingObj || !objSource || !providers.includes(provider)) return;
+    if (generationRequest.current || readingObj || !objSource || !providers.includes(provider)) return;
+
+    const controller = new AbortController();
+    generationRequest.current = controller;
 
     setGenerating(true);
     setGenerationError("");
     setGenerationMessage("Generating texture and exporting GLB…");
     try {
-      const response = await fetch("/api/generation/texture", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: prompt.trim(), obj_source: objSource, provider }),
-      });
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result) {
-        throw new Error(result?.detail || "Could not generate the textured GLB.");
-      }
+      const result = await generateTexturedGlb({
+        prompt: prompt.trim(), obj_source: objSource, provider,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setGlbName(result.filename);
       setGenerationMessage(result.is_demo ? "Demo GLB ready." : "Textured GLB ready.");
     } catch (error) {
+      if (controller.signal.aborted) return;
       setGenerationMessage("");
       setGenerationError(error.message);
     } finally {
-      setGenerating(false);
+      generationRequest.current = null;
+      if (!controller.signal.aborted) setGenerating(false);
     }
   }
 
@@ -286,7 +319,7 @@ function App() {
 
           <div className="viewer">
             <PreviewBoundary key={glbUrl ?? (objSource ? objRevision : "sample")}>
-              <ModelViewer glbUrl={glbUrl} objSource={objSource} />
+              <DeferredViewer glbUrl={glbUrl} objSource={objSource} />
             </PreviewBoundary>
           </div>
 

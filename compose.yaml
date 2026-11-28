@@ -1,0 +1,60 @@
+services:
+  api:
+    build:
+      context: .
+    environment:
+      POLYGEN_PRODUCTION: "true"
+      POLYGEN_AUTH_AT_PROXY: "true"
+      POLYGEN_JOB_WORKERS: ${POLYGEN_JOB_WORKERS:-1}
+      POLYGEN_PENDING_JOBS: ${POLYGEN_PENDING_JOBS:-4}
+      POLYGEN_JOB_CAPACITY: ${POLYGEN_JOB_CAPACITY:-5}
+      POLYGEN_JOB_LEASE_SECONDS: ${POLYGEN_JOB_LEASE_SECONDS:-60}
+      POLYGEN_JOB_MAX_ATTEMPTS: ${POLYGEN_JOB_MAX_ATTEMPTS:-3}
+      POLYGEN_REQUESTS_PER_MINUTE: ${POLYGEN_REQUESTS_PER_MINUTE:-120}
+    volumes:
+      - artifacts:/data/artifacts
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${POLYGEN_MEMORY_LIMIT:-1g}
+    stop_grace_period: 2m
+    networks:
+      - backend
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      POLYGEN_SITE_ADDRESS: ${POLYGEN_SITE_ADDRESS:-http://:8080}
+      POLYGEN_BASIC_USERNAME: ${POLYGEN_BASIC_USERNAME:?Set a proxy username}
+      POLYGEN_BASIC_PASSWORD_HASH: ${POLYGEN_BASIC_PASSWORD_HASH:?Set a Caddy password hash}
+    ports:
+      - "${POLYGEN_HTTP_BIND:-127.0.0.1:8080}:8080"
+      - "${POLYGEN_HTTPS_BIND:-127.0.0.1:8443}:443"
+      - "${POLYGEN_ACME_HTTP_BIND:-127.0.0.1:8081}:80"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    networks:
+      - edge
+      - backend
+
+networks:
+  edge:
+  backend:
+    internal: true
+
+volumes:
+  artifacts:
+  caddy_data:
+  caddy_config:

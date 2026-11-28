@@ -1,7 +1,7 @@
 """Load OBJ geometry and fill missing UVs with a CPU triangle atlas."""
 
 from io import StringIO
-from math import isqrt
+from math import isfinite, isqrt
 from pathlib import Path
 
 import numpy as np
@@ -17,11 +17,11 @@ def _obj_index(value: str, count: int) -> int:
     return index
 
 
-def _normalized_obj(source: str) -> str:
+def _normalized_obj(source: str, max_vertices: int, max_triangles: int) -> str:
     # Use a sentinel for missing UVs so trimesh can retain mixed UV references
     # and unmerge seams without loading the source's external materials.
     lines = ["vt 2 2"]
-    vertex_count = uv_count = normal_count = 0
+    vertex_count = uv_count = normal_count = triangle_count = 0
     for line in source.replace("\\\n", " ").splitlines():
         fields = line.partition("#")[0].split()
         if not fields:
@@ -32,7 +32,7 @@ def _normalized_obj(source: str) -> str:
             if len(values) < (1 if kind == "vt" else size):
                 raise ValueError(f"Incomplete OBJ {kind} record.")
             coords = [float(value) for value in values[:size]]
-            if not np.isfinite(coords).all():
+            if not all(map(isfinite, coords)):
                 raise ValueError(f"OBJ {kind} coordinates must be finite.")
             if kind == "vt":
                 if any(not 0 <= value <= 1 for value in coords):
@@ -42,12 +42,17 @@ def _normalized_obj(source: str) -> str:
                     coords.append(0.0)
             else:
                 vertex_count += 1
+                if vertex_count > max_vertices:
+                    raise ValueError("OBJ exceeds the vertex limit.")
             lines.append(f"{kind} " + " ".join(map(str, coords)))
         elif kind == "vn":
             normal_count += 1
         elif kind == "f":
             if len(values) < 3:
                 raise ValueError("OBJ faces must have at least three corners.")
+            triangle_count += len(values) - 2
+            if triangle_count > max_triangles:
+                raise ValueError("OBJ exceeds the triangle limit.")
             corners = []
             for value in values:
                 indices = value.split("/")
@@ -113,13 +118,15 @@ def _fill_uvs(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return mapped
 
 
-def load_uv_mesh(path: Path) -> trimesh.Trimesh:
+def load_uv_mesh(
+    path: Path, *, max_vertices: int = 300_000, max_triangles: int = 100_000
+) -> trimesh.Trimesh:
     """Load an OBJ, preserve authored UVs and return a UV-mapped triangle mesh."""
     path = Path(path)
     if path.suffix.lower() != ".obj":
         raise ValueError("Mesh must be an OBJ file.")
     try:
-        source = _normalized_obj(path.read_text(encoding="utf-8-sig"))
+        source = _normalized_obj(path.read_text(encoding="utf-8-sig"), max_vertices, max_triangles)
         scene = trimesh.load_scene(
             StringIO(source), file_type="obj", process=False, skip_materials=True
         )

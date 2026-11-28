@@ -1,4 +1,5 @@
 ﻿from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 
@@ -11,6 +12,7 @@ class ShapEModels:
     diffusion: Any
 
 
+@lru_cache(maxsize=1)
 def load_shap_e_models() -> ShapEModels:
     """Load Shap-E models only when generation is requested."""
     try:
