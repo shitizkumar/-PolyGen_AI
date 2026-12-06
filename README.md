@@ -153,6 +153,32 @@ The measured two-process throughput was about **71% higher** with the same globa
 
 The application entry is about **228 kB** minified, and the largest emitted JavaScript chunk is about **383 kB**. Onscreen sample rendering still loads the Three.js viewer. Pages with an offscreen preview can defer the viewer, and the OBJ and GLB loaders are each fetched only when needed. The browser smoke test checks that behavior and enforces entry and per-chunk limits.
 
+### QEM mesh decimation
+
+Call `mesh_processing.decimate_mesh(mesh, target_triangles=10_000)` with a
+geometry-only `trimesh.Trimesh` before UV unwrapping and material assignment.
+The engine accepts up to 500,000 triangles and 1,500,000 vertices. It returns
+the simplified mesh and metrics for input and output triangle counts,
+reduction, processing time, and sampled surface deviation.
+
+Open boundaries are protected. Some meshes cannot meet the requested triangle
+budget without exceeding the geometry checks. The default deviation budget is
+1% of the input bounding-box diagonal, configurable through
+`max_deviation_fraction`. The error estimate uses 128 area-weighted samples
+from each surface and can miss small features. A reduction with authored UVs,
+materials, colors, or custom vertex or face attributes is rejected. A mesh
+already within budget is returned as-is.
+
+Run the 500,000-to-10,000 triangle torus benchmark from the repository root:
+
+```powershell
+python -m scripts.benchmark_decimation --sections 500 --target 10000
+```
+
+The benchmark reports peak resident memory for the whole process, including
+imports, fixture creation, and native allocations. Processing latency covers
+the decimator and its validation, excluding fixture creation.
+
 ## Restart recovery and scaling limits
 
 - For multiple processes on one host, point every process to the **same local disk database and artifact directory** and keep queue capacity, geometry limits, and provider settings consistent. Set `POLYGEN_JOB_CAPACITY` explicitly before increasing worker count. SQLite WAL is for same-host storage. Use a shared service such as a database-backed broker or managed queue, shared artifact storage, and coordinated rate limiting for a multi-host installation.

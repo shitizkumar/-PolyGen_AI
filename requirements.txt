@@ -3,5 +3,6 @@ uvicorn[standard]
 pydantic
 numpy
 trimesh
+fast-simplification==0.2.0
 pytest
 httpx2
