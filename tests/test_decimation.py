@@ -12,7 +12,6 @@ def sphere():
 
 
 def test_native_qem_reduces_mesh_and_reports_deviation(sphere):
-    pytest.importorskip("fast_simplification")
     original_vertices = sphere.vertices.copy()
     original_faces = sphere.faces.copy()
 
@@ -26,6 +25,11 @@ def test_native_qem_reduces_mesh_and_reports_deviation(sphere):
     assert result.metrics.output_triangles == len(result.mesh.faces)
     assert result.metrics.reduction_fraction == 1 - len(result.mesh.faces) / len(original_faces)
     assert 0 < result.metrics.sampled_rms_deviation <= result.metrics.sampled_max_deviation
+    directional_max = max(
+        result.metrics.input_to_output_max_deviation,
+        result.metrics.output_to_input_max_deviation,
+    )
+    assert result.metrics.sampled_max_deviation == directional_max
     assert result.metrics.sampled_max_deviation_fraction <= 0.03
     assert result.metrics.elapsed_ms > 0
     np.testing.assert_array_equal(sphere.vertices, original_vertices)
@@ -103,3 +107,19 @@ def test_surface_distance_uses_triangle_interior():
     triangle = np.array([[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]])
     samples = np.array([[0.25, 0.25, 1.], [0.25, 0.25, 0.]])
     np.testing.assert_allclose(decimation._surface_distances(samples, triangle), [1., 0.])
+
+
+def test_spatial_pruning_matches_exhaustive_triangle_search():
+    rng = np.random.default_rng(3)
+    origins = rng.random((193, 1, 3))
+    triangles = origins + rng.uniform(-0.02, 0.02, (193, 3, 3))
+    triangles[-1] = [[0, 0, 0], [1, 0, 0], [1, 1, 0]]
+    samples = np.vstack((rng.random((20, 3)), [0.9, 0.1, 0.001]))
+
+    expected = []
+    for point in samples:
+        closest = trimesh.triangles.closest_point(
+            triangles, np.broadcast_to(point, (len(triangles), 3))
+        )
+        expected.append(np.linalg.norm(closest - point, axis=1).min())
+    np.testing.assert_allclose(decimation._surface_distances(samples, triangles), expected)

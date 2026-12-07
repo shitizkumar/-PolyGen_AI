@@ -176,8 +176,54 @@ python -m scripts.benchmark_decimation --sections 500 --target 10000
 ```
 
 The benchmark reports peak resident memory for the whole process, including
-imports, fixture creation, and native allocations. Processing latency covers
-the decimator and its validation, excluding fixture creation.
+imports, fixture creation, and native allocations, through the end of
+decimation. Processing latency covers the decimator and its validation.
+The area, bounding-box, and topology diagnostics run afterward.
+
+For a recognizable scan, use `--mesh path/to/bun_zipper.ply --target 10000`.
+The Bunny run used the original zippered reconstruction from the Stanford
+University Computer Graphics Laboratory. [Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/)
+
+**Week 3 Day 2 results.** Windows x64, AMD Ryzen 5 PRO 3500U, Python 3.11.9,
+NumPy 2.4.6, trimesh 5.2.2 and fast-simplification 0.2.0.
+
+| Measurement | Torus | Stanford Bunny |
+|---|---:|---:|
+| Triangles | 500,000 → 10,000 | 69,451 → 9,999 |
+| Actual reduction | 98.000% | 85.603% |
+| Decimation latency | 3.90 s median | 1.13 s |
+| Peak process RSS | 445.62 MiB median | 101.63 MiB |
+| Input → output RMS / max deviation | 0.001786 / 0.005858 | 0.00007074 / 0.00018392 |
+| Output → input RMS / max deviation | 0.001595 / 0.005237 | 0.00009838 / 0.00043756 |
+| Bidirectional maximum as % of input box diagonal | 0.08203% | 0.17485% |
+| Surface area, input → output | 39.47751 → 39.76799 (+0.73581%) | 0.0571288 → 0.0573075 (+0.31285%) |
+| Largest corresponding bounding-box corner shift | 0.005014 (0.07021% of diagonal) | 0.00008864 (0.03542% of diagonal) |
+| Referenced vertex components, input → output | 1 → 1 | 1 → 1 |
+| Euler characteristic, input → output | 0 → 0 | −3 → −3 |
+| Boundary edges, input → output | 0 → 0 | 223 → 223 |
+| Nonmanifold edges, input → output | 0 → 0 | 0 → 0 |
+| Watertight, input → output | Yes → Yes | No → No |
+| Winding consistent, input → output | Yes → Yes | Yes → Yes |
+
+Distances use each mesh's coordinate units and areas use squared units. The
+bounding-box corner shift compares corresponding axis-aligned corners. The
+benchmark also emits signed min/max shifts per axis. The Bunny's original
+open boundaries remained open. These checks cover sampled geometry and edge
+topology. Small unsampled features and self-intersections can escape them.
+In a separate Bunny run with 4,096 samples per direction, the maximum rose
+to 0.00066078 in mesh units (0.26405% of the box diagonal). All 223 boundary
+edges matched their input coordinates when rounded to 12 decimal places.
+
+Across three fresh processes per version, torus latency fell from a 10.35 s
+baseline median (9.65–12.31 s) to 3.90 s (3.71–4.06 s), about **2.66× faster**.
+Median peak RSS rose from 438.59 MiB to 445.62 MiB. The optimized distance
+search groups triangles into spatial blocks and rejects blocks that cannot
+contain the closest surface point. The torus output count and sampled
+deviation matched the baseline. The Bunny timing and memory are one run.
+
+Verification passed on this host with 15 decimation tests, all 127 Python
+regression tests, frontend lint and build, and the Edge upload, preview, and
+download smoke test.
 
 ## Restart recovery and scaling limits
 

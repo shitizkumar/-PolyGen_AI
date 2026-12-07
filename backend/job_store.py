@@ -1,3 +1,4 @@
+
 """SQLite storage for bounded, recoverable jobs on one host."""
 
 from contextlib import closing, contextmanager

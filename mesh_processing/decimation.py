@@ -26,6 +26,10 @@ class DecimationMetrics:
     sampled_rms_deviation: float
     sampled_max_deviation: float
     sampled_max_deviation_fraction: float
+    input_to_output_rms_deviation: float = 0
+    input_to_output_max_deviation: float = 0
+    output_to_input_rms_deviation: float = 0
+    output_to_input_max_deviation: float = 0
 
 
 @dataclass(frozen=True)
@@ -86,18 +90,34 @@ def _sample_surface(triangles: np.ndarray, rng: np.random.Generator) -> np.ndarr
 
 
 def _surface_distances(samples: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    lower = triangles.min(axis=1)
-    upper = triangles.max(axis=1)
+    # Group nearby normalized triangles so most boxes can be ruled out in batches.
+    block_size = 64
     centers = triangles.mean(axis=1)
+    columns = np.floor(centers[:, :2] * 32)
+    order = np.lexsort((centers[:, 2], columns[:, 1], columns[:, 0]))
+    centers = centers[order]
+    lower = triangles.min(axis=1)[order]
+    upper = triangles.max(axis=1)[order]
+    starts = np.arange(0, len(triangles), block_size)
+    block_lower = np.minimum.reduceat(lower, starts, axis=0)
+    block_upper = np.maximum.reduceat(upper, starts, axis=0)
+    block_offsets = np.arange(block_size)
+    tolerance = np.finfo(float).eps
     distances = []
     for point in samples:
-        offsets = centers - point
+        offsets = np.maximum(np.maximum(block_lower - point, point - block_upper), 0)
+        block_squared = np.einsum("ij,ij->i", offsets, offsets)
+        nearest = starts[block_squared.argmin()]
+        offsets = centers[nearest:nearest + block_size] - point
         radius_squared = np.einsum("ij,ij->i", offsets, offsets).min()
         # A triangle centroid is on the surface, so this radius safely
         # excludes every triangle whose bounding box lies farther away.
-        box_offsets = np.maximum(np.maximum(lower - point, point - upper), 0)
+        eligible = starts[block_squared <= radius_squared + tolerance]
+        indices = (eligible[:, None] + block_offsets).ravel()
+        indices = indices[indices < len(triangles)]
+        box_offsets = np.maximum(np.maximum(lower[indices] - point, point - upper[indices]), 0)
         box_squared = np.einsum("ij,ij->i", box_offsets, box_offsets)
-        candidates = triangles[box_squared <= radius_squared + np.finfo(float).eps]
+        candidates = triangles[order[indices[box_squared <= radius_squared + tolerance]]]
         closest = trimesh.triangles.closest_point(
             candidates, np.broadcast_to(point, (len(candidates), 3))
         )
@@ -142,18 +162,18 @@ def decimate_mesh(
         raise ValueError("Decimation cannot remap custom vertex or face attributes.")
 
     # Recenter and scale so QEM thresholds are independent of the asset's units.
-    referenced = vertices[faces]
-    origin = referenced.min(axis=(0, 1))
+    # Remove unused vertices before normalizing and entering native code.
+    used, compact_faces = np.unique(faces, return_inverse=True)
+    referenced = vertices[used]
+    origin = referenced.min(axis=0)
     with np.errstate(over="ignore", invalid="ignore"):
-        extent = referenced.max(axis=(0, 1)) - origin
+        extent = referenced.max(axis=0) - origin
         scale = float(extent.max())
         diagonal = scale * float(np.linalg.norm(extent / scale))
     if not isfinite(diagonal) or diagonal <= 0:
         raise ValueError("Mesh bounds exceed the supported numeric range.")
+    normalized = (referenced - origin) / scale
     del referenced
-    # Remove unused vertices before normalizing and entering native code.
-    used, compact_faces = np.unique(faces, return_inverse=True)
-    normalized = (vertices[used] - origin) / scale
     compact_faces = compact_faces.reshape(faces.shape)
     _validate_triangles(normalized, compact_faces)
     points, triangles = _simplify(normalized, compact_faces, int(target_triangles))
@@ -178,10 +198,9 @@ def decimate_mesh(
     source_surface = normalized[compact_faces]
     output_surface = ((restored - origin) / scale)[triangles]
     rng = np.random.default_rng(0)
-    distances = np.concatenate((
-        _surface_distances(_sample_surface(source_surface, rng), output_surface),
-        _surface_distances(_sample_surface(output_surface, rng), source_surface),
-    ))
+    input_to_output = _surface_distances(_sample_surface(source_surface, rng), output_surface)
+    output_to_input = _surface_distances(_sample_surface(output_surface, rng), source_surface)
+    distances = np.concatenate((input_to_output, output_to_input))
     maximum = float(distances.max()) * scale
     fraction = maximum / diagonal
     if not np.isfinite(distances).all() or not isfinite(fraction):
@@ -199,4 +218,8 @@ def decimate_mesh(
         sampled_rms_deviation=float(np.sqrt(np.mean(distances**2))) * scale,
         sampled_max_deviation=maximum,
         sampled_max_deviation_fraction=fraction,
+        input_to_output_rms_deviation=float(np.sqrt(np.mean(input_to_output**2))) * scale,
+        input_to_output_max_deviation=float(input_to_output.max()) * scale,
+        output_to_input_rms_deviation=float(np.sqrt(np.mean(output_to_input**2))) * scale,
+        output_to_input_max_deviation=float(output_to_input.max()) * scale,
     ))
