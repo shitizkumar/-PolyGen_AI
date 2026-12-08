@@ -225,6 +225,66 @@ Verification passed on this host with 15 decimation tests, all 127 Python
 regression tests, frontend lint and build, and the Edge upload, preview, and
 download smoke test.
 
+### PBR material generation
+
+Set `"pbr": true` on either texture endpoint alongside the existing `prompt`,
+`obj_source`, and optional `provider`. The default `demo` provider generates
+all maps offline at 512 × 512. The `stable-diffusion` provider makes one
+configured txt2img call for base color and generates the data maps
+procedurally at the returned size. Provider errors fail the job. The
+`pbr` switch defaults to false for existing clients.
+
+For offline Python callers:
+
+```python
+from pathlib import Path
+
+from export_engine import export_textured_glb
+from texture_engine import MaterialEngine
+
+maps = MaterialEngine().generate("polished copper", width=1024, height=512)
+asset = export_textured_glb(Path("mesh.obj"), maps)
+```
+
+`MaterialMaps` carries five PNG byte strings and per-map source labels.
+Base color uses sRGB. Roughness, metalness, and tangent-space normals use
+linear samples. The GLB embeds base color, normal, and the packed map with
+roughness in green and metalness in blue. The material's
+`extras.polygenMapSources` records provenance. [glTF 2.0 material specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#materials)
+
+Offline generation uses prompt keywords for palette, roughness, metalness,
+and relief, and seeds tileable detail from the normalized prompt. Each
+dimension is capped at 2048. The generator processes 64 rows at a time and
+the existing PNG limits apply to provider responses. Stable Diffusion
+latency depends on the configured transport and service. Its base color
+may contain lighting or seams and the procedural data channels are
+independent of the AI image.
+
+Run QEM before UV preparation and material assignment. Export uses the
+existing UVs and expects the viewer to derive a tangent basis from those
+UVs. Degenerate or overlapping UVs can affect normal-map rendering.
+
+Run the offline benchmark in fresh processes from the repository root.
+It uses a two-triangle OBJ and reports generation latency, combined
+validation and GLB export latency, per-map PNG sizes, GLB size, and peak
+whole-process resident memory, including imports and native allocations.
+
+```powershell
+python -m scripts.benchmark_material --size 512
+python -m scripts.benchmark_material --size 2048
+```
+
+Windows verification used three fresh processes per size. The timing and
+memory figures are medians.
+
+| Texture dimensions | Map generation | Validation + GLB export | Peak process RSS | Five PNGs | GLB |
+|---|---:|---:|---:|---:|---:|
+| 512 × 512 | 136 ms | 85 ms | 42.6 MiB | 359,456 B | 304,636 B |
+| 2048 × 2048 | 2.06 s | 404 ms | 71.6 MiB | 3,739,495 B | 3,194,064 B |
+
+The isolated Python environment passed all 127 baseline tests and 11 new
+PBR regressions. Stable Diffusion was tested with a simulated transport.
+
 ## Restart recovery and scaling limits
 
 - For multiple processes on one host, point every process to the **same local disk database and artifact directory** and keep queue capacity, geometry limits, and provider settings consistent. Set `POLYGEN_JOB_CAPACITY` explicitly before increasing worker count. SQLite WAL is for same-host storage. Use a shared service such as a database-backed broker or managed queue, shared artifact storage, and coordinated rate limiting for a multi-host installation.

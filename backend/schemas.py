@@ -27,6 +27,7 @@ class TextureGenerationRequest(PromptRequest):
 
     obj_source: str = Field(min_length=1)
     provider: TextureMode = "demo"
+    pbr: bool = False
 
 
 class TextureGenerationResponse(BaseModel):

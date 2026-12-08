@@ -225,9 +225,12 @@ async def _wait_for_job(job_id: str):
 def _execute_job(claim: Claim) -> dict:
     payload = claim.payload
     try:
-        if payload.kind == "texture" and payload.obj is not None:
+        if payload.kind in ("texture", "texture-pbr") and payload.obj is not None:
             provider = _texture_provider(payload.provider)
-            result = _run_texture(payload.obj, payload.prompt, provider, GLB_EXPORT_DIR, claim.id)
+            result = _run_texture(
+                payload.obj, payload.prompt, provider, GLB_EXPORT_DIR, claim.id,
+                pbr=payload.kind == "texture-pbr",
+            )
         elif payload.kind == "mesh":
             _require_mesh_provider()
             result = _run_mesh(payload.prompt, OBJ_EXPORT_DIR)
@@ -250,7 +253,7 @@ async def _texture_input(request: Request) -> JobInput:
 
     if payload.provider != "demo":
         _texture_provider(payload.provider)
-    return JobInput("texture", payload.prompt, payload.provider, obj)
+    return JobInput("texture-pbr" if payload.pbr else "texture", payload.prompt, payload.provider, obj)
 
 
 def _texture_provider(mode: str | None):
@@ -262,9 +265,10 @@ def _texture_provider(mode: str | None):
         raise HTTPException(503, "Stable Diffusion is not configured.") from exc
 
 
-def _run_texture(obj, prompt, provider, output_dir, job_id: str):
+def _run_texture(obj, prompt, provider, output_dir, job_id: str, *, pbr: bool = False):
     try:
-        filename = generate_textured_asset(obj, prompt, provider, output_dir, job_id)
+        options = {"pbr": True} if pbr else {}
+        filename = generate_textured_asset(obj, prompt, provider, output_dir, job_id, **options)
     except InvalidTextureMesh as exc:
         raise HTTPException(422, "The OBJ has invalid geometry or UV coordinates.") from exc
     except (TextureProviderError, TextureValidationError) as exc:
@@ -283,7 +287,7 @@ def _run_texture(obj, prompt, provider, output_dir, job_id: str):
         filename=filename,
         preview_url=preview_url,
         download_url=f"{preview_url}?download=true",
-        provider=provider.name,
+        provider="procedural-pbr" if pbr and provider.is_test_provider else provider.name,
         is_demo=provider.is_test_provider,
     )
 
