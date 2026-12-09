@@ -32,6 +32,7 @@ header p {
 
 .prompt-panel,
 .viewer-panel {
+  min-width: 0;
   background: linear-gradient(145deg, #1b2442, #111a32);
   border: 1px solid #3c4778;
   border-radius: 20px;
@@ -113,7 +114,7 @@ header p {
   }
 
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .viewer {
@@ -228,8 +229,6 @@ header p {
 
 .model-viewer {
   position: relative;
-  width: 100%;
-  height: 100%;
 }
 
 .viewer-toolbar {
@@ -258,6 +257,129 @@ header p {
   background: #35466d;
 }
 
-.viewer-placeholder {
-  min-height: 1px;
+.pbr-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.pbr-toggle input,
+.material-controls input {
+  accent-color: #a99aff;
+}
+
+.material-inspector {
+  padding: 16px;
+  border: 1px solid #354469;
+  border-radius: 14px;
+  background: #111a30;
+}
+
+.material-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.material-heading h3 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.material-heading button,
+.material-select select {
+  padding: 7px 10px;
+  border: 1px solid #58658b;
+  border-radius: 8px;
+  background: #202d4b;
+  color: #f3f4ff;
+  font: inherit;
+  font-size: 13px;
+}
+
+.material-heading button:enabled {
+  cursor: pointer;
+}
+
+.material-heading button:disabled {
+  opacity: 0.6;
+}
+
+.material-name,
+.material-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+
+.material-select select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.material-hint {
+  margin: 8px 0;
+  font-size: 13px;
+}
+
+.material-controls,
+.texture-previews {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 10px;
+}
+
+.material-controls > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #1b2641;
+  font-size: 13px;
+}
+
+.material-controls input {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin: 0;
+}
+
+.material-controls output {
+  color: #d1c5ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.texture-previews {
+  margin-top: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 92px), 1fr));
+}
+
+.texture-previews figure {
+  margin: 0;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: #1b2641;
+  font-size: 13px;
+}
+
+.texture-previews canvas {
+  width: 100%;
+  max-height: 128px;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 5px;
+  background: #101827;
+}
+
+.texture-previews small {
+  display: block;
+  color: #b9c6e5;
 }

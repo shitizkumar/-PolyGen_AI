@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -59,7 +60,7 @@ async function connect(url) {
       const id = ++sequence
       try {
         return await new Promise((done, fail) => {
-          const timeout = setTimeout(() => fail(new Error(`No response to ${method}`)), 10_000)
+          const timeout = setTimeout(() => fail(new Error(`No response to ${method}`)), 25_000)
           calls.set(id, reply => {
             clearTimeout(timeout)
             if (reply.error) fail(new Error(reply.error.message))
@@ -107,7 +108,7 @@ try {
   const profile = join(scratch, 'profile')
   const args = [
     '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-    '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--remote-debugging-port=0',
+    '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--remote-debugging-port=0', '--window-size=1280,900',
     `--user-data-dir=${profile}`, 'about:blank',
   ]
   if (process.env.POLYGEN_BROWSER_NO_SANDBOX === '1') args.unshift('--no-sandbox')
@@ -121,27 +122,57 @@ try {
   const send = (method, params) => devTools.send(method, params)
   const evaluate = async expression => {
     const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
-    assert(!result.exceptionDetails, result.exceptionDetails?.text)
+    assert(!result.exceptionDetails, result.exceptionDetails?.exception?.description || result.exceptionDetails?.text)
     return result.result.value
   }
+  await send('Page.enable')
+  await send('Performance.enable')
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.renderStats = { draws: 0, texturesDeleted: 0 };
+    for (const [method, counter] of [
+      ["drawElements", "draws"], ["drawArrays", "draws"], ["deleteTexture", "texturesDeleted"],
+    ]) {
+      const gl = WebGL2RenderingContext.prototype;
+      const original = gl[method];
+      gl[method] = function (...args) {
+        window.renderStats[counter]++;
+        const result = original.apply(this, args);
+        if (counter === "draws" && window.captureFrame && !this.getParameter(this.DRAW_FRAMEBUFFER_BINDING)) {
+          window.captureFrame = false;
+          queueMicrotask(() => {
+            const width = Math.floor(this.drawingBufferWidth / 2);
+            const height = Math.floor(this.drawingBufferHeight / 2);
+            const pixels = new Uint8Array(width * height * 4);
+            this.readPixels(Math.floor(width / 2), Math.floor(height / 2), width, height,
+              this.RGBA, this.UNSIGNED_BYTE, pixels);
+            window.framePixels = pixels.toBase64();
+          });
+        }
+        return result;
+      };
+    }
+  ` })
+  console.log('Opening production UI in Chromium.')
   await send('Page.navigate', { url })
   await until('the production UI', () => evaluate('document.body?.textContent.includes("Backend: Online")'))
   await evaluate('document.querySelector(".viewer").scrollIntoView()')
-  await until('the initial viewer canvas', () => evaluate('!!document.querySelector(".viewer canvas")'))
+  await until('sample WebGL draw', () => evaluate('window.renderStats.draws > 0'))
   const loadedChunk = name => evaluate(
     `performance.getEntriesByType("resource").some(entry => entry.name.includes("/assets/${name}-"))`,
   )
   assert.equal(await loadedChunk('ObjModel'), false)
   assert.equal(await loadedChunk('GlbModel'), false)
-  const obj = join(scratch, 'triangle.obj')
-  await writeFile(obj, 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n')
+  const obj = join(scratch, 'tetrahedron.obj')
+  await writeFile(obj, 'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n')
   const { root: documentNode } = await send('DOM.getDocument')
   const { nodeId } = await send('DOM.querySelector', { nodeId: documentNode.nodeId, selector: 'input[type=file]' })
+  const beforeObj = await evaluate('window.renderStats.draws')
   await send('DOM.setFileInputFiles', { nodeId, files: [obj] })
   await until('the lazy OBJ chunk', () => loadedChunk('ObjModel'))
+  await until('OBJ WebGL draw', () => evaluate(`window.renderStats.draws > ${beforeObj}`))
   assert.equal(await loadedChunk('GlbModel'), false)
   await evaluate('document.querySelector("#texture-prompt").focus()')
-  await send('Input.insertText', { text: 'blue ceramic' })
+  await send('Input.insertText', { text: 'weathered copper' })
   await until('the enabled submit button', () => evaluate('!document.querySelector("button[type=submit]").disabled'))
   await evaluate('document.querySelector("button[type=submit]").click()')
 
@@ -154,14 +185,125 @@ try {
       && !!document.querySelector(".viewer canvas")`,
   ))
   assert.equal(await loadedChunk('GlbModel'), true)
+  const waitForMaps = count => until(`${count} texture previews`, () => evaluate(
+    `document.querySelectorAll(".texture-previews canvas:not([hidden])").length === ${count}`,
+  ))
+  await waitForMaps(1)
+  assert(await evaluate('document.querySelector("#normalStrength").disabled'))
+  assert.equal(await evaluate('document.querySelector(".pbr-toggle input").checked'), false)
+  const legacyName = decodeURIComponent(previewPath.split('/').at(-1))
+
+  console.log('Generating offline PBR and checking material edits.')
+  await evaluate('document.querySelector(".pbr-toggle input").click()')
+  const start = await evaluate('performance.now()')
+  await evaluate('document.querySelector("button[type=submit]").click()')
+  await waitForMaps(4)
+  const generationMs = await evaluate(`performance.now() - ${start}`)
+  const pbrName = await evaluate('document.querySelector("a[download]").download')
+  const previewMs = await evaluate(`performance.now() - performance.getEntriesByName(
+    document.querySelector("a[download]").href.split("?")[0]
+  ).at(-1).startTime`)
+  assert.deepEqual(await evaluate(
+    '[...document.querySelectorAll(".texture-previews small")].map(item => item.textContent)',
+  ), Array(4).fill('Procedural'))
+
+  const capture = async action => {
+    await evaluate('window.framePixels = null; window.captureFrame = true')
+    await action()
+    const pixels = await until('WebGL framebuffer readback', () => evaluate('window.framePixels'))
+    await evaluate('window.framePixels = null')
+    return createHash('sha256').update(pixels).digest('hex')
+  }
+  await evaluate('document.querySelector(".viewer").scrollIntoView({ block: "center" })')
+  await wait(400)
+  const original = await capture(() => evaluate('document.querySelector(".viewer-toolbar button").click()'))
+  let previous = original
+  for (const [id, key, expected] of [
+    ['roughness', 'Home', '0'], ['metalness', 'Home', '0'], ['normalStrength', 'End', '2'],
+  ]) {
+    await evaluate(`document.getElementById("${id}").focus({preventScroll:true})`)
+    const keyCode = key === 'Home' ? 36 : 35
+    const current = await capture(() => send(
+      'Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: keyCode },
+    ))
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: keyCode })
+    assert.equal(await evaluate(`document.getElementById("${id}").value`), expected)
+    assert.notEqual(current, previous, `${id} did not change the rendered model`)
+    previous = current
+  }
+  const reset = await capture(() => evaluate('document.querySelector(".material-heading button").click()'))
+  assert.equal(reset, original, 'Reset did not restore the original render')
+
+  const heap = async () => {
+    await send('HeapProfiler.collectGarbage')
+    const { metrics } = await send('Performance.getMetrics')
+    return metrics.find(metric => metric.name === 'JSHeapUsedSize').value
+  }
+  const heapBefore = await heap()
+  const idleDraws = await evaluate('window.renderStats.draws')
+  await wait(500)
+  assert.equal(await evaluate('window.renderStats.draws'), idleDraws, 'Idle viewer kept drawing')
+  const toggleRotation = () => evaluate('document.querySelector(".viewer-toolbar [aria-pressed]").click()')
+  await toggleRotation()
+  const frameMs = await evaluate(`new Promise(resolve => {
+    const intervals = [];
+    let previous;
+    function frame(now) {
+      if (previous !== undefined) intervals.push(now - previous);
+      previous = now;
+      if (intervals.length === 30) resolve(intervals);
+      else requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })`)
+  await toggleRotation()
+  const beforeSwitch = await evaluate('window.renderStats.texturesDeleted')
+  await until('both generated exports in the list', () => evaluate(
+    'document.querySelector("#glb-export").options.length >= 3',
+  ))
+  for (let cycle = 0; cycle < 3; cycle++) {
+    for (const [name, count] of [[legacyName, 1], [pbrName, 4]]) {
+      await evaluate(`(() => {
+        const select = document.querySelector("#glb-export");
+        select.value = ${JSON.stringify(name)};
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`)
+      await waitForMaps(count)
+    }
+  }
+  await wait(1000)
+  const heapAfter = await heap()
+  const texturesDeleted = await evaluate(`window.renderStats.texturesDeleted - ${beforeSwitch}`)
+  assert(texturesDeleted >= 12, 'Expected WebGL texture disposal on model switches')
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+  })
+  await until('mobile layout', () => evaluate('window.screen.width === 390'))
+  const mobileWidth = await evaluate('document.documentElement.scrollWidth')
+  assert(mobileWidth <= 390, `390 px mobile layout overflowed to ${mobileWidth} px`)
+  await send('Emulation.clearDeviceMetricsOverride')
+
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: scratch })
   await evaluate('document.querySelector("a[download]").click()')
-  const downloaded = join(scratch, previewPath.split('/').at(-1))
+  const downloaded = join(scratch, pbrName)
   const glb = await until('the browser download', () => readFile(downloaded).catch(() => null))
   assert.equal(glb.toString('ascii', 0, 4), 'glTF')
   assert.equal(glb.readUInt32LE(8), glb.length)
+  const json = JSON.parse(glb.toString('utf8', 20, 20 + glb.readUInt32LE(12)))
+  assert.equal(json.images.length, 3)
+  assert(json.images.every(image => image.bufferView !== undefined && !image.uri))
   assert.equal(await evaluate('document.querySelector("[role=alert]")?.textContent || ""'), '')
-  console.log(`Browser passed: uploaded OBJ, fetched GLB preview and downloaded ${glb.length} bytes.`)
+  frameMs.sort((a, b) => a - b)
+  console.log(JSON.stringify({
+    pbrGenerationAndPreviewMs: Math.round(generationMs),
+    pbrFetchToPreviewMs: Math.round(previewMs),
+    pbrBytes: glb.length,
+    autoRotateMedianFrameMs: (frameMs[14] + frameMs[15]) / 2,
+    autoRotateP95FrameMs: frameMs[28],
+    postGcHeapBeforeBytes: heapBefore,
+    postGcHeapAfterThreeSwitchCyclesBytes: heapAfter,
+    webglTextureDeletionsDuringSwitches: texturesDeleted,
+  }, null, 2))
 } finally {
   devTools?.close()
   await server?.close()

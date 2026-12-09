@@ -40,10 +40,10 @@ function DeferredViewer({ glbUrl, objSource }) {
   }, [needed]);
 
   if (!needed) {
-    return <div ref={placeholder} className="viewer-placeholder" aria-hidden="true" />;
+    return <div ref={placeholder} className="viewer" aria-hidden="true" />;
   }
   return (
-    <Suspense fallback={<p role="status">Loading 3D preview...</p>}>
+    <Suspense fallback={<div className="viewer"><p role="status">Loading 3D preview...</p></div>}>
       <ModelViewer glbUrl={glbUrl} objSource={objSource} />
     </Suspense>
   );
@@ -53,6 +53,7 @@ function App() {
   const [backendStatus, setBackendStatus] = useState("Checking...");
   const [providers, setProviders] = useState([]);
   const [provider, setProvider] = useState("demo");
+  const [generatePbr, setGeneratePbr] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [objSource, setObjSource] = useState(null);
   const [objRevision, setObjRevision] = useState(0);
@@ -195,11 +196,12 @@ function App() {
     setGenerationMessage("Generating texture and exporting GLB…");
     try {
       const result = await generateTexturedGlb({
-        prompt: prompt.trim(), obj_source: objSource, provider,
+        prompt: prompt.trim(), obj_source: objSource, provider, pbr: generatePbr,
       }, controller.signal);
       if (controller.signal.aborted) return;
       setGlbName(result.filename);
-      setGenerationMessage(result.is_demo ? "Demo GLB ready." : "Textured GLB ready.");
+      setGenerationMessage(generatePbr ? "PBR GLB ready." :
+        result.is_demo ? "Demo GLB ready." : "Textured GLB ready.");
     } catch (error) {
       if (controller.signal.aborted) return;
       setGenerationMessage("");
@@ -249,7 +251,7 @@ function App() {
               onChange={(event) => setProvider(event.target.value)}
               disabled={generating}
             >
-              <option value="demo">Offline demo (solid color)</option>
+              <option value="demo">{generatePbr ? "Offline demo (procedural PBR)" : "Offline demo (solid color)"}</option>
               {providers.includes("stable-diffusion") && (
                 <option value="stable-diffusion">Stable Diffusion</option>
               )}
@@ -257,6 +259,11 @@ function App() {
                 <option value="stable-diffusion" disabled>Stable Diffusion unavailable</option>
               )}
             </select>
+            <label className="pbr-toggle">
+              <input type="checkbox" checked={generatePbr} disabled={generating}
+                onChange={(event) => setGeneratePbr(event.target.checked)} />
+              Generate PBR materials
+            </label>
             {!objSource && <p>Select an OBJ below to generate a GLB.</p>}
             <button
               type="submit"
@@ -317,11 +324,9 @@ function App() {
         <div className="viewer-panel">
           <h2>3D Preview</h2>
 
-          <div className="viewer">
-            <PreviewBoundary key={glbUrl ?? (objSource ? objRevision : "sample")}>
-              <DeferredViewer glbUrl={glbUrl} objSource={objSource} />
-            </PreviewBoundary>
-          </div>
+          <PreviewBoundary key={glbUrl ?? (objSource ? objRevision : "sample")}>
+            <DeferredViewer glbUrl={glbUrl} objSource={objSource} />
+          </PreviewBoundary>
 
           <p>Left drag: Rotate | Right drag: Pan | Scroll: Zoom</p>
         </div>

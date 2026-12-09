@@ -1,36 +1,44 @@
-import { useMemo } from "react";
+import { useLayoutEffect, useRef } from "react";
+import { useThree } from "@react-three/fiber";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
-import { MeshStandardMaterial } from "three";
+import { DoubleSide, MeshStandardMaterial } from "three";
+import { disposeModel } from "./modelResources";
 import { fitModel } from "./viewerBounds";
 
 export default function ObjModel({ source }) {
-  const model = useMemo(() => {
+  const groupRef = useRef(null);
+  const invalidate = useThree((state) => state.invalidate);
+  useLayoutEffect(() => {
+    const group = groupRef.current;
     const object = new OBJLoader().parse(source);
-
-    const { center, scale } = fitModel(object);
-    object.position.sub(center);
-
-    object.traverse((child) => {
-      if (child.isMesh) {
-        child.material = new MeshStandardMaterial({
-          color: "#a5b4fc",
-          metalness: 0.2,
-          roughness: 0.65,
-          side: 2,
-        });
-      }
-    });
-
-    return {
-      object,
-      scale,
+    const originals = new Set();
+    try {
+      const { center, scale } = fitModel(object);
+      const preview = new MeshStandardMaterial({
+        color: "#a5b4fc",
+        metalness: 0.2,
+        roughness: 0.65,
+        side: DoubleSide,
+      });
+      object.traverse((child) => {
+        if (!child.isMesh) return;
+        for (const material of [child.material].flat()) originals.add(material);
+        child.material = preview;
+      });
+      if (!originals.size) preview.dispose();
+      object.position.sub(center);
+      group.scale.setScalar(scale);
+      group.add(object);
+      invalidate();
+    } catch (error) {
+      disposeModel([object], originals);
+      throw error;
+    }
+    return () => {
+      group.remove(object);
+      disposeModel([object], originals);
     };
-  }, [source]);
+  }, [source, invalidate]);
 
-  return (
-    <primitive
-      object={model.object}
-      scale={model.scale}
-    />
-  );
+  return <group ref={groupRef} />;
 }
