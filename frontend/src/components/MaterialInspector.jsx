@@ -13,7 +13,8 @@ const CONTROLS = [
   { label: "Normal strength", property: "normalStrength", max: 2, unit: "×" },
 ];
 
-const SOURCES = { procedural: "Procedural", "stable-diffusion": "Stable Diffusion" };
+const SOURCES = { procedural: "Procedural", "stable-diffusion": "Stable Diffusion",
+  "reference-projection": "Projected reference", supplied: "Source atlas" };
 
 function TexturePreview({ image, label, channel }) {
   const preview = useRef(null);
@@ -52,11 +53,16 @@ function TexturePreview({ image, label, channel }) {
   );
 }
 
-export default function MaterialInspector({ materials, adjustments, setAdjustments }) {
+export default function MaterialInspector({ materials, adjustments, setAdjustments, editableColor = false }) {
   const [selected, setSelected] = useState(0);
   const material = materials[selected];
   const maps = material ? MAPS.filter(({ property }) => material[property]) : [];
   const values = adjustments[selected];
+  function update(property, value) {
+    setAdjustments(previous => ({
+      ...previous, [selected]: { ...previous[selected], [property]: value },
+    }));
+  }
 
   return (
     <section className="material-inspector" aria-labelledby="material-heading">
@@ -79,6 +85,9 @@ export default function MaterialInspector({ materials, adjustments, setAdjustmen
           ) : <p className="material-name">{material.name || "Material"} · Embedded GLB</p>}
           {maps.length > 0 && <p className="material-hint">Factors scale the embedded maps. Edits apply to the preview.</p>}
           <div className="material-controls">
+            {editableColor && <label>Base color <input type="color"
+              value={values?.color ?? `#${material.color.getHexString()}`}
+              onChange={event => update("color", event.target.value)} /></label>}
             {CONTROLS.map(({ label, property, max, unit }) => {
               const value = values?.[property] ?? (unit ? 1 : material[property]);
               const disabled = Boolean(unit && !material.normalMap);
@@ -88,12 +97,7 @@ export default function MaterialInspector({ materials, adjustments, setAdjustmen
                   <output htmlFor={property}>{disabled ? "No map" : `${value.toFixed(2)}${unit || ""}`}</output>
                   <input id={property} type="range" min="0" max={max} step="0.01"
                     disabled={disabled} value={value}
-                    onChange={(event) => {
-                      const next = event.target.valueAsNumber;
-                      setAdjustments((previous) => ({
-                        ...previous, [selected]: { ...previous[selected], [property]: next },
-                      }));
-                    }} />
+                    onChange={event => update(property, event.target.valueAsNumber)} />
                 </div>
               );
             })}

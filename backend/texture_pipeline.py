@@ -13,7 +13,7 @@ from texture_engine.providers import TextureProvider
 
 def generate_textured_asset(
     obj: bytes, prompt: str, provider: TextureProvider, output_dir: Path, job_id: str | None = None,
-    *, pbr: bool = False,
+    *, pbr: bool = False, target_triangles: int | None = None,
 ) -> str:
     if job_id is not None:
         published = job_glb_path(output_dir, job_id)
@@ -29,7 +29,8 @@ def generate_textured_asset(
         def validate(path: Path) -> None:
             nonlocal prepared
             prepared = load_uv_mesh(
-                path, max_vertices=settings.max_vertices, max_triangles=settings.max_triangles
+                path, max_vertices=settings.max_vertices, max_triangles=settings.max_triangles,
+                target_triangles=target_triangles,
             )
 
         if pbr:

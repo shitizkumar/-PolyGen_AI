@@ -25,6 +25,19 @@ class Settings(BaseModel):
     max_triangles: int = Field(default=100_000, ge=1, le=1_000_000)
     max_vertices: int = Field(default=300_000, ge=1, le=3_000_000)
     text_to_3d: bool = False
+    triposr_python: Path | None = None
+    triposr_root: Path | None = None
+    triposr_weights: Path | None = None
+    triposr_background_model: Path | None = None
+    multiview_adapter: Path | None = None
+    image_timeout: int = Field(default=300, ge=5, le=900)
+    remote_triposr_url: str | None = None
+    remote_triposr_token: SecretStr | None = None
+    monthly_budget_paise: int = Field(default=200_000,ge=0,le=100_000_000)
+    remote_triposr_price_paise: int = Field(default=2_000,ge=0,le=100_000_000)
+    remote_texture_price_paise: int = Field(default=1_000,ge=0,le=100_000_000)
+    user_monthly_generations: int = Field(default=1_000,ge=1,le=100_000)
+    user_monthly_remote_attempts: int = Field(default=100,ge=0,le=10_000)
 
     @classmethod
     def from_env(cls):

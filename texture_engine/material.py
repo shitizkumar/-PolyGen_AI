@@ -27,7 +27,7 @@ class MaterialMaps:
     metalness: bytes
     normal: bytes
     metallic_roughness: bytes
-    base_color_source: Literal["procedural", "stable-diffusion"]
+    base_color_source: Literal["procedural", "stable-diffusion", "reference-projection", "supplied"]
 
     @property
     def sources(self) -> dict[str, str]:
@@ -40,7 +40,7 @@ class MaterialMaps:
 
     def validate(self) -> None:
         _validate_size(self.width, self.height)
-        if self.base_color_source not in ("procedural", "stable-diffusion"):
+        if self.base_color_source not in ("procedural", "stable-diffusion", "reference-projection", "supplied"):
             raise TextureValidationError("Unknown base-color source.")
         if validate_png(self.base_color) != (self.width, self.height):
             raise TextureValidationError("Base-color dimensions must match the material.")
@@ -140,6 +140,21 @@ class MaterialEngine:
         _validate_size(width, height)
         return self._build(normalize_prompt(prompt), width, height, None)
 
+    def generate_palette(
+        self, prompt: str, colors: tuple[tuple[int, int, int], ...], *, size: int = 256,
+        profiles: tuple[str, ...] | None = None,
+    ) -> MaterialMaps:
+        """Build PBR data maps with vertical procedural base-color bands."""
+        _validate_size(size, size)
+        if not 1 <= len(colors) <= size // 16:
+            raise ValueError("Palette exceeds the supported number of color bands.")
+        palette = np.asarray(colors, dtype=np.float32)
+        if palette.shape != (len(colors), 3) or not ((0 <= palette) & (palette <= 255)).all():
+            raise ValueError("Palette must contain RGB colors in [0, 255].")
+        if profiles is not None and (len(profiles) != len(colors) or any(p not in _SURFACES for p in profiles)):
+            raise ValueError("Each color band must have a recognized material profile.")
+        return self._build(normalize_prompt(prompt), size, size, None, palette, profiles)
+
     def generate_with_stable_diffusion(
         self, prompt: str, mesh_path: Path, provider: RemoteStableDiffusionProvider,
     ) -> MaterialMaps:
@@ -155,7 +170,8 @@ class MaterialEngine:
         width, height = validate_png(png)
         return self._build(prompt, width, height, png)
 
-    def _build(self, prompt: str, width: int, height: int, base_color: bytes | None) -> MaterialMaps:
+    def _build(self, prompt: str, width: int, height: int, base_color: bytes | None,
+               palette: np.ndarray | None = None, profiles: tuple[str, ...] | None = None) -> MaterialMaps:
         canonical = prompt.casefold()
         name, surface = _profile(re.findall(r"[a-z]+", canonical))
         seed = sha256(canonical.encode("utf-8")).digest()
@@ -164,7 +180,18 @@ class MaterialEngine:
         x = (np.arange(width, dtype=np.float32) + .5) * (2 * np.pi / width)
         y = (np.arange(height, dtype=np.float32) + .5)[:, None] * (2 * np.pi / height)
         fx, fy = (13, 2) if name == "wood" else (5, 7)
+        relief, roughness_factor, metalness = surface.relief, surface.roughness, surface.metalness
+        if profiles is not None:
+            indices = np.arange(width) * len(profiles) // width
+            wood = np.asarray([profile == "wood" for profile in profiles])[indices]
+            fx, fy = np.where(wood, 13, 5), np.where(wood, 2, 7)
+            surfaces = [_SURFACES[profile] for profile in profiles]
+            relief = np.asarray([item.relief for item in surfaces])[indices]
+            roughness_factor = np.asarray([item.roughness for item in surfaces])[indices]
+            metalness = np.asarray([item.metalness for item in surfaces])[indices, None]
+        frequency_scale = np.maximum(fx, fy) if profiles is not None else max(fx, fy)
         color = _PngEncoder(width, height, srgb=True) if base_color is None else None
+        band_colors = palette[np.arange(width) * len(palette) // width] if palette is not None else None
         roughness_map = _PngEncoder(width, height)
         metalness_map = _PngEncoder(width, height)
         packed = _PngEncoder(width, height)
@@ -177,21 +204,23 @@ class MaterialEngine:
             rgb = np.empty((len(rows), width, 3), dtype=np.uint8)
             if color is not None:
                 for channel, value in enumerate(surface.color):
-                    rgb[..., channel] = _encode(value + 25 * surface.relief * variation)
+                    if band_colors is not None:
+                        value = band_colors[:, channel]
+                    rgb[..., channel] = _encode(value + 25 * relief * variation)
                 color.write(rgb)
 
-            roughness = _encode(255 * surface.roughness + 18 * surface.relief * variation)
+            roughness = _encode(255 * roughness_factor + 18 * relief * variation)
             rgb[...] = roughness[..., None]
             roughness_map.write(rgb)
-            rgb.fill(surface.metalness)
+            rgb[...] = metalness
             metalness_map.write(rgb)
             rgb[..., 0] = 255
             rgb[..., 1] = roughness
             packed.write(rgb)
 
             # Negative height gradient in tangent space, with positive Z.
-            a = np.cos(a) * (-.7 * surface.relief / max(fx, fy))
-            b = np.cos(b) * (-.3 * surface.relief / max(fx, fy))
+            a = np.cos(a) * (-.7 * relief / frequency_scale)
+            b = np.cos(b) * (-.3 * relief / frequency_scale)
             nx = fx * a + 3 * b
             ny = fy * a - 4 * b
             inverse_length = 1 / np.sqrt(1 + nx * nx + ny * ny)

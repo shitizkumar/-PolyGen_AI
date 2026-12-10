@@ -4,6 +4,7 @@ from collections import OrderedDict
 from hmac import compare_digest
 from ipaddress import ip_address
 import json
+import re
 from logging import INFO, Formatter, StreamHandler, getLogger
 from time import monotonic, perf_counter
 from uuid import uuid4
@@ -22,7 +23,22 @@ if not logger.handlers:
     logger.addHandler(handler)
 WINDOW = 60
 MAX_PEERS = 4096
-GENERATION_POSTS = {"/generate", "/generation/text/jobs", "/generation/texture", "/generation/texture/jobs"}
+GENERATION_POSTS = {
+    "/generate", "/generation/text/jobs", "/generation/text/glb/jobs",
+    "/generation/texture", "/generation/texture/jobs", "/generation/image/jobs",
+    "/generation/image/notebook/jobs",
+    "/generation/native/jobs",
+    "/generation/text/native/jobs",
+    "/generation/image/hybrid/jobs",
+    "/generation/router/jobs",
+}
+
+
+def principal(request: Request) -> str:
+    authenticated = request.headers.get("x-polygen-user", "") if settings.auth_at_proxy else ""
+    if re.fullmatch(r"[a-zA-Z0-9_.@-]{1,128}",authenticated):
+        return f"proxy:{authenticated}"
+    return "operator" if settings.api_token or settings.auth_at_proxy else "local"
 
 
 class HttpRuntime:
@@ -44,7 +60,10 @@ class HttpRuntime:
         return None
 
     def rate_limit(self, request: Request):
-        if request.method != "POST" or request.url.path.rstrip("/") not in GENERATION_POSTS:
+        post_job = request.method == "POST" and request.url.path.rstrip("/") in GENERATION_POSTS
+        cancel_job = request.method == "DELETE" and request.url.path.startswith(
+            ("/generation/image/jobs/","/generation/router/jobs/"))
+        if not (post_job or cancel_job):
             return None
         peer = request.client.host if request.client else "unknown"
         forwarded = request.headers.get("x-polygen-client-ip")

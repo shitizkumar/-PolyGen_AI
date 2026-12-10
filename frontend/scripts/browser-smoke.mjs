@@ -293,6 +293,165 @@ try {
   assert.equal(json.images.length, 3)
   assert(json.images.every(image => image.bufferView !== undefined && !image.uri))
   assert.equal(await evaluate('document.querySelector("[role=alert]")?.textContent || ""'), '')
+
+  const mode = label => evaluate(`[...document.querySelectorAll(".input-modes button")]
+    .find(button => button.textContent === ${JSON.stringify(label)}).click()`)
+  await mode('Text-to-3D')
+  await until('native text form', () => evaluate(
+    'document.querySelector("#text-provider")?.value === "native" && document.querySelector(".texture-form [role=status]").textContent.includes("Offline")',
+  ))
+  await evaluate('document.querySelector("#shape-prompt").focus()')
+  await send('Input.insertText', { text: 'a dragon with feathers' })
+  await evaluate('document.querySelector(".texture-form button[type=submit]").click()')
+  await until('explicit unsupported prompt error', () => evaluate(
+    'document.querySelector("[role=alert]")?.textContent.includes("Unknown object") && !document.querySelector("a[download]")',
+  ))
+  await evaluate('document.querySelector("#shape-prompt").select()')
+  await send('Input.insertText', { text: 'a ceramic lamp on a wooden table beside a blue steel box' })
+  await evaluate('document.querySelector(".texture-form button[type=submit]").click()')
+  await until('text composition rendered', () => evaluate(
+    'document.querySelector(".generation-message")?.textContent.includes("Native composition") && !!document.querySelector("a[download]") && !!document.querySelector(".material-inspector")',
+  ))
+  await evaluate('document.querySelector(".texture-form button[type=submit]").click()')
+  await until('cached composition', () => evaluate(
+    'document.querySelector(".generation-message")?.textContent.includes("Cached")',
+  ))
+  await evaluate(`(() => {
+    const selector = document.querySelector("#text-provider");
+    selector.value = "shap-e";
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`)
+  await until('disabled text inference', () => evaluate(
+    'document.querySelector(".texture-form [role=status]").textContent.includes("not configured") && document.querySelector("button[type=submit]").disabled',
+  ))
+  await mode('Image-to-3D')
+  await evaluate(`document.querySelector('[aria-label="Image workflow"] button:first-child').click()`)
+  const photo = join(scratch, 'object.png')
+  await writeFile(photo, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZcAAAAASUVORK5CYII=', 'base64'))
+  const imageInput = await send('DOM.querySelector', { nodeId: documentNode.nodeId, selector: '#image-input' })
+  await send('DOM.setFileInputFiles', { nodeId: imageInput.nodeId, files: [photo] })
+  await until('image preview and explicit inference unavailability', () => evaluate(
+    'document.querySelector(".input-previews img")?.naturalWidth === 1 && document.querySelector(".texture-form [role=status]").textContent.includes("unavailable") && document.querySelector("button[type=submit]").disabled',
+  ))
+  assert.equal(await evaluate('document.querySelector(".viewer canvas")'), null)
+  const alternateImages = await evaluate(`(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 8;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#675bbc";
+    context.fillRect(0, 0, 8, 8);
+    return ["image/jpeg", "image/webp"].map(type => canvas.toDataURL(type));
+  })()`)
+  const photos = [photo]
+  for (const [index, extension] of ['jpeg', 'webp'].entries()) {
+    assert(alternateImages[index].startsWith(`data:image/${extension};base64,`))
+    const path = join(scratch, `object.${extension}`)
+    await writeFile(path, Buffer.from(alternateImages[index].split(',')[1], 'base64'))
+    photos.push(path)
+  }
+  await send('DOM.setFileInputFiles', { nodeId: imageInput.nodeId, files: photos })
+  await until('JPG, PNG and WebP previews and multi-view status', () => evaluate(`(() => {
+    const previews = [...document.querySelectorAll(".input-previews img")];
+    return previews.length === 3 && previews.every(image => image.naturalWidth > 0) &&
+      document.querySelector(".texture-form [role=status]").textContent.includes("Multi-view") &&
+      document.querySelector("button[type=submit]").disabled;
+  })()`))
+
+  await evaluate(`document.querySelector('[aria-label="Image workflow"] button:last-child').click()`)
+  const hybridPng = await evaluate(`(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#eee";
+    context.fillRect(0,0,128,128);
+    const gradient = context.createLinearGradient(32,32,96,96);
+    gradient.addColorStop(0,"#175784");
+    gradient.addColorStop(1,"#b54336");
+    context.fillStyle = gradient;
+    context.fillRect(32,27,64,74);
+    return canvas.toDataURL("image/png").split(",")[1];
+  })()`)
+  const hybridPhoto = join(scratch, 'hybrid-panel.png')
+  await writeFile(hybridPhoto, Buffer.from(hybridPng, 'base64'))
+  const hybridInput = await send('DOM.querySelector', {
+    nodeId: documentNode.nodeId, selector: '.hybrid-form input[type=file]',
+  })
+  await send('DOM.setFileInputFiles', { nodeId: hybridInput.nodeId, files: [hybridPhoto] })
+  await until('hybrid reference preview', () => evaluate('document.querySelector(".hybrid-form img")?.naturalWidth === 128'))
+  await evaluate(`(() => {
+    const method = document.querySelector(".hybrid-form select");
+    method.value = "extrusion";
+    method.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`)
+  await evaluate('document.querySelector(".hybrid-form button[type=submit]").click()')
+  await until('hybrid projected model', () => evaluate(
+    'document.querySelector(".generation-message")?.textContent.includes("Hybrid GLB ready") && !!document.querySelector(".material-inspector") && !!document.querySelector(".hybrid-results tr")',
+  ))
+  const afterScore = await evaluate('document.querySelector(".hybrid-results tbody td").textContent')
+  await evaluate('document.querySelector(".hybrid-comparison button:first-child").click()')
+  await until('interactive baseline model', () => evaluate(
+    'document.querySelector(".hybrid-comparison button:first-child").getAttribute("aria-pressed") === "true" && !!document.querySelector(".material-inspector")',
+  ))
+  assert(Number(afterScore) > Number(await evaluate('document.querySelector(".hybrid-results tbody td").textContent')))
+  await evaluate('document.querySelector(".hybrid-form button[type=submit]").click()')
+  await until('hybrid cache reuse', () => evaluate('document.querySelector(".generation-message")?.textContent.includes("from cache")'))
+  await until('routing budget and cache dashboard', () => evaluate(
+    'document.querySelector(".routing-usage")?.textContent.includes("Selected engine hybrid") && document.querySelector(".routing-usage")?.textContent.includes("Budget charged") && document.querySelector(".routing-usage")?.textContent.includes("Cache hit")',
+  ))
+
+  await mode('Native Generation')
+  await until('native catalog and form', () => evaluate(
+    'document.querySelector(".native-form fieldset")?.disabled === false && document.querySelectorAll(".native-form select").length === 4',
+  ))
+  const nativeDraws = await evaluate('window.renderStats.draws')
+  await evaluate('document.querySelector(".native-form button[type=submit]").click()')
+  await until('native GLB preview and download', () => evaluate(
+    `document.querySelector(".generation-message")?.textContent.includes("Native procedural GLB ready") &&
+      !!document.querySelector("a[download]") && window.renderStats.draws > ${nativeDraws}`,
+  ))
+
+  // Simulate absent backend while keeping the production frontend available locally.
+  await send('Network.enable')
+  await send('Network.setBlockedURLs', { urls: [`${url}/api/*`] })
+  assert(await evaluate('fetch("/api/health").then(() => false, () => true)'))
+  await mode('Asset Library')
+  await until('first fifteen thumbnails of one hundred assets', () => evaluate(
+    'document.querySelectorAll(".asset-grid canvas").length === 15 && document.querySelector(".library-pagination").textContent.includes("of 100")',
+  ))
+  await evaluate('document.querySelector(".library-pagination button:last-child").click()')
+  await until('second page of assets', () => evaluate(
+    'document.querySelector(".library-pagination span").textContent.includes("16")',
+  ))
+  await evaluate(`(() => {
+    const category = document.querySelector(".library-filters select");
+    category.value = "Furniture";
+    category.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`)
+  await until('category filter', () => evaluate(
+    'document.querySelector(".library-pagination span")?.textContent.includes("of 23")',
+  ))
+  await evaluate('document.querySelector(".library-filters input").focus()')
+  await send('Input.insertText', { text: 'chair' })
+  await until('library search', () => evaluate('document.querySelectorAll(".asset-grid button").length === 2'))
+  const drawsBeforeAsset = await evaluate('window.renderStats.draws')
+  await evaluate('document.querySelector(".asset-grid button").click()')
+  await until('interactive offline asset', () => evaluate(
+    `!!document.querySelector(".material-controls input[type=color]") && window.renderStats.draws > ${drawsBeforeAsset}`,
+  ))
+  await evaluate('document.getElementById("roughness").focus({ preventScroll: true })')
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 })
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 })
+  assert.equal(await evaluate('document.getElementById("roughness").value'), '0')
+  await evaluate('document.querySelector(".viewer-panel > .secondary-button").click()')
+  const custom = await until('offline customized GLB', () => readFile(join(scratch, 'chair.glb')).catch(() => null))
+  assert.equal(custom.toString('ascii', 0, 4), 'glTF')
+  const customTree = JSON.parse(custom.toString('utf8', 20, 20 + custom.readUInt32LE(12)))
+  assert(customTree.meshes.length > 1)
+  assert(customTree.materials.some(material => material.pbrMetallicRoughness.roughnessFactor === 0))
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+  await until('mobile library layout', () => evaluate('window.screen.width === 390'))
+  assert(await evaluate('document.documentElement.scrollWidth <= 390'))
+
   frameMs.sort((a, b) => a - b)
   console.log(JSON.stringify({
     pbrGenerationAndPreviewMs: Math.round(generationMs),

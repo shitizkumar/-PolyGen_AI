@@ -92,6 +92,8 @@ class StableDiffusionHTTPTransport:
         self._opener = build_opener(_NoRedirects())
 
     def __call__(self, request):
+        from backend.spending import outbound
+
         http_request = Request(
             self._endpoint,
             data=json.dumps(dict(self._options, prompt=request.prompt)).encode("utf-8"),
@@ -104,6 +106,7 @@ class StableDiffusionHTTPTransport:
             method="POST",
         )
         try:
+            outbound("remote-texture", "POST")
             with self._opener.open(http_request, timeout=self._timeout) as response:
                 if response.headers.get_content_type() != "application/json":
                     raise TextureValidationError("Stable Diffusion response must be JSON.")

@@ -113,10 +113,15 @@ class GenerationJobs:
                 except sqlite3.Error:
                     logger.exception("Could not renew generation job leases")
 
-    def enqueue(self, payload: JobInput) -> str:
-        identifier = self.store.enqueue(payload)
+    def enqueue(self, payload: JobInput, owner=None) -> str:
+        identifier = self.store.enqueue(payload, owner)
         self._work_available.set()
         return identifier
+
+    def enqueue_routed(self, *args):
+        answer = self.store.enqueue_routed(*args)
+        self._work_available.set()
+        return answer
 
     def listen(self, job_id: str, callback: Callable[[], None]):
         with self._state:

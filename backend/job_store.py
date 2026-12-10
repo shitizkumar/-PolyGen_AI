@@ -8,9 +8,10 @@ from pathlib import Path
 import sqlite3
 from time import time
 from uuid import uuid4
+from backend.routing_store import RoutingStore, SCHEMA
 
 ACTIVE = "'queued', 'running'"
-TERMINAL = "'succeeded', 'failed'"
+TERMINAL = "'succeeded', 'failed', 'cancelled'"
 EXPIRED = {"status": "failed", "error": {"status_code": 503, "detail": "Job recovery attempts exhausted."}}
 
 
@@ -33,7 +34,7 @@ class Claim:
     payload: JobInput
 
 
-class JobStore:
+class JobStore(RoutingStore):
     def __init__(self, path: Path, capacity: int, history: int, lease: float, attempts: int):
         self.path = path
         self.capacity = capacity
@@ -69,19 +70,25 @@ class JobStore:
                 CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs(status, created);
                 CREATE INDEX IF NOT EXISTS jobs_finished ON jobs(finished);
             """)
+            db.executescript(SCHEMA)
 
-    def enqueue(self, payload: JobInput) -> str:
+    def enqueue(self, payload: JobInput, owner: str | None = None) -> str:
         identifier = uuid4().hex
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            count, = db.execute(f"SELECT count(*) FROM jobs WHERE status IN ({ACTIVE})").fetchone()
-            if count >= self.capacity:
-                raise JobQueueFull
-            db.execute("""
-                INSERT INTO jobs (id, kind, prompt, provider, obj, status, created)
-                VALUES (?, ?, ?, ?, ?, 'queued', ?)
-            """, (identifier, payload.kind, payload.prompt, payload.provider, payload.obj, time()))
+            self._insert_job(db, identifier, payload)
+            if owner is not None:
+                db.execute("INSERT INTO remote_owners(job,owner) VALUES(?,?)",(identifier,owner))
         return identifier
+
+    def _insert_job(self, db, identifier, payload):
+        count, = db.execute(f"SELECT count(*) FROM jobs WHERE status IN ({ACTIVE})").fetchone()
+        if count >= self.capacity:
+            raise JobQueueFull
+        db.execute("""
+            INSERT INTO jobs (id, kind, prompt, provider, obj, status, created)
+            VALUES (?, ?, ?, ?, ?, 'queued', ?)
+        """, (identifier, payload.kind, payload.prompt, payload.provider, payload.obj, time()))
 
     def claim(self) -> Claim | None:
         available = """
@@ -127,16 +134,26 @@ class JobStore:
             return True
 
     def _finish(self, db, identifier: str, result: dict):
+        encoded = json.dumps(result)
         db.execute("""
             UPDATE jobs SET status = ?, result = ?, finished = ?, token = NULL, expires = NULL,
                 prompt = NULL, provider = NULL, obj = NULL WHERE id = ?
-        """, (result["status"], json.dumps(result), time(), identifier))
+        """, (result["status"], encoded, time(), identifier))
+        db.execute("""
+            UPDATE routed_requests SET outcome=?,result=?,cache_hit=? WHERE id=?
+        """,(result["status"],encoded if result["status"]=="succeeded" else None,
+             int(result.get("result",{}).get("cache_hit",False)),identifier))
+        db.execute("UPDATE remote_attempts SET state='released' WHERE job=? AND state='reserved'",(identifier,))
+        self._trim_jobs(db)
+
+    def _trim_jobs(self, db):
         db.execute(f"""
             DELETE FROM jobs WHERE id IN (
                 SELECT id FROM jobs WHERE status IN ({TERMINAL})
                 ORDER BY finished DESC, id DESC LIMIT -1 OFFSET ?
             )
         """, (self.history,))
+        db.execute("DELETE FROM remote_owners WHERE job NOT IN (SELECT id FROM jobs)")
 
     def get(self, identifier: str) -> dict | None:
         with self._database() as db:
@@ -151,3 +168,28 @@ class JobStore:
                 SELECT status, count(*) FROM jobs WHERE status IN ({ACTIVE}) GROUP BY status
             """).fetchall())
         return counts.get("queued", 0), counts.get("running", 0)
+
+    def cancel_remote_image(self, identifier: str, owner=None) -> bool:
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT kind, status FROM jobs WHERE id = ?", (identifier,)).fetchone()
+            if row is None or row["kind"] not in (
+                    "image-remote","image-hybrid","routed-native","routed-text","routed-image"):
+                return False
+            principal = db.execute("""
+                SELECT owner FROM routed_requests WHERE id=? UNION ALL
+                SELECT owner FROM remote_owners WHERE job=?
+            """,(identifier,identifier)).fetchone()
+            if principal and principal["owner"] != owner:
+                return False
+            if row["status"] in ("queued", "running"):
+                self._finish(db, identifier, {"status": "cancelled"})
+                return True
+            return row["status"] == "cancelled"
+
+    def owns(self, claim: Claim) -> bool:
+        with self._database() as db:
+            return db.execute(
+                "SELECT 1 FROM jobs WHERE id = ? AND status = 'running' AND token = ?",
+                (claim.id, claim.token),
+            ).fetchone() is not None

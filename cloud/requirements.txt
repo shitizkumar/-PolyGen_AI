@@ -1,0 +1,17 @@
+omegaconf==2.3.0
+Pillow==11.3.0
+einops==0.7.0
+transformers==4.35.2
+huggingface-hub==0.34.4
+rembg[cpu]==2.0.65
+imageio==2.37.0
+xatlas==0.0.9
+moderngl==5.10.0
+trimesh==4.11.2
+numpy==1.26.4
+fastapi==0.115.12
+uvicorn==0.34.3
+ninja==1.11.1.4
+cmake>=3.24,<4
+scikit-build-core>=1,<2
+pybind11>=2.10,<4

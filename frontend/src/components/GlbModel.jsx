@@ -54,13 +54,15 @@ function applyAdjustments(originals, adjustments) {
   let index = 0;
   for (const [original, copy] of originals) {
     const values = adjustments[index++];
+    copy.color.copy(original.color);
+    if (values?.color) copy.color.set(values.color);
     copy.roughness = values?.roughness ?? original.roughness;
     copy.metalness = values?.metalness ?? original.metalness;
     copy.normalScale.copy(original.normalScale).multiplyScalar(values?.normalStrength ?? 1);
   }
 }
 
-export default function GlbModel({ url, onMaterials, adjustments }) {
+export default function GlbModel({ url, onMaterials, adjustments, onExportScene }) {
   const invalidate = useThree((state) => state.invalidate);
   const [model, setModel] = useState(null);
   const [error, setError] = useState(null);
@@ -77,7 +79,8 @@ export default function GlbModel({ url, onMaterials, adjustments }) {
         if (!response.ok) throw new Error(`GLB request failed (${response.status}).`);
         const bytes = await response.arrayBuffer();
         if (controller.signal.aborted) return;
-        gltf = await new GLTFLoader().parseAsync(bytes, new URL(".", resourceUrl).href);
+        const base = resourceUrl.protocol === "blob:" ? document.baseURI : new URL(".", resourceUrl).href;
+        gltf = await new GLTFLoader().parseAsync(bytes, base);
         if (controller.signal.aborted) {
           disposeModel(gltf.scenes);
           return;
@@ -103,8 +106,12 @@ export default function GlbModel({ url, onMaterials, adjustments }) {
   useLayoutEffect(() => {
     if (!model) return;
     applyAdjustments(model.originals, adjustments);
+    onExportScene?.(model.scene);
     invalidate();
-  }, [model, adjustments, invalidate]);
+    return () => {
+      onExportScene?.(null);
+    };
+  }, [model, adjustments, invalidate, onExportScene]);
 
   if (error) throw error;
   if (!model) return null;

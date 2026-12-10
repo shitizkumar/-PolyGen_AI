@@ -8,6 +8,7 @@
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
+    "test": "node --test scripts/*.test.mjs",
     "test:browser": "node scripts/browser-smoke.mjs"
   },
   "dependencies": {

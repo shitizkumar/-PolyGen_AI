@@ -383,3 +383,162 @@ header p {
   display: block;
   color: #b9c6e5;
 }
+
+.input-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-block: 1.25rem;
+}
+
+.input-modes button,
+.asset-grid button {
+  border: 1px solid #40516b;
+  background: #172234;
+  color: #e2e8f0;
+  border-radius: .55rem;
+  padding: .55rem .85rem;
+}
+
+.input-modes button[aria-pressed="true"],
+.asset-grid button[aria-pressed="true"] {
+  background: #2f4061;
+  border-color: #9eaafa;
+  color: #fff;
+}
+
+.library-filters,
+.asset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+}
+
+.library-filters { margin-block: .9rem; }
+.library-filters > label { min-width: 0; }
+.library-filters input,
+.library-filters select,
+#triangle-budget { width: 100%; min-width: 0; }
+
+.asset-grid button { padding: .35rem; overflow-wrap: anywhere; }
+.asset-grid canvas { display: block; width: 100%; height: auto; background: #101827; border-radius: .3rem; }
+.asset-grid span { display: block; padding: .35rem .1rem; }
+
+.input-previews {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .7rem;
+}
+
+.input-previews figure { margin: 0; overflow-wrap: anywhere; }
+.input-previews img { width: 100%; max-height: 140px; object-fit: contain; background: #101827; }
+.input-previews figcaption { font-size: .8rem; }
+
+.prompt-panel .asset-grid button {
+  margin: 0;
+  padding: .35rem;
+  background: #172234;
+  border: 1px solid #40516b;
+}
+
+.prompt-panel .asset-grid button[aria-pressed="true"] {
+  background: #2f4061;
+  border-color: #9eaafa;
+}
+
+.library-filters input,
+.library-filters select,
+#triangle-budget {
+  display: block;
+  margin-top: .5rem;
+  border: 1px solid #58658b;
+  border-radius: .5rem;
+  padding: .5rem;
+  background: #0e1730;
+  color: #dce3ff;
+  font: inherit;
+}
+
+.viewer-panel > .secondary-button {
+  margin-top: .85rem;
+  padding: .6rem .8rem;
+  color: #f3f4ff;
+  background: #202d4b;
+  border: 1px solid #58658b;
+  border-radius: .55rem;
+}
+
+@media (min-width: 851px) {
+  .library-workspace .viewer-panel { position: sticky; align-self: start; top: 1rem; }
+}
+
+.viewer-empty {
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  text-align: center;
+}
+
+.native-form fieldset {
+  display: grid;
+  gap: .85rem;
+  min-width: 0;
+  border: 1px solid #354469;
+  border-radius: .65rem;
+  padding: 1rem;
+}
+
+.native-dimensions,
+.library-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .65rem;
+  align-items: center;
+}
+
+.native-dimensions label { flex: 1 1 5rem; min-width: 0; }
+.native-form input[type="number"] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin-top: .3rem;
+  padding: .5rem;
+  background: #0e1730;
+  border: 1px solid #58658b;
+  border-radius: .45rem;
+  color: #dce3ff;
+}
+.library-pagination { justify-content: space-between; margin-top: .75rem; }
+.prompt-panel .library-pagination button { width: auto; margin: 0; padding: .45rem .65rem; }
+
+.text-native-options input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-block: .35rem;
+  padding: .45rem;
+  background: #0e1730;
+  border: 1px solid #58658b;
+  border-radius: .45rem;
+  color: #dce3ff;
+}
+
+.hybrid-form label { display: block; margin-block: .75rem; }
+.hybrid-form input[type="file"] { display: block; max-width: 100%; margin-top: .35rem; }
+.hybrid-results { overflow-x: auto; }
+.hybrid-results table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.hybrid-results th, .hybrid-results td { padding: .35rem; text-align: left; }
+.hybrid-results tbody tr { border-top: 1px solid #354469; }
+
+.routing-usage {
+  margin-top: 1.5rem;
+  padding: 1.25rem;
+  border: 1px solid #354469;
+  border-radius: .8rem;
+  overflow-x: auto;
+}
+.routing-usage dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(9rem,1fr)); gap: .75rem; }
+.routing-usage dl div { padding: .65rem; border: 1px solid #354469; border-radius: .45rem; }
+.routing-usage dd { margin: .3rem 0 0; font-weight: 600; }
+.routing-usage th, .routing-usage td { text-align: left; padding: .35rem .8rem .35rem 0; }

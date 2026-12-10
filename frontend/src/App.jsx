@@ -1,8 +1,15 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { generateTexturedGlb } from "./textureJobs";
+import InferenceForm from "./components/InferenceForm";
+import HybridForm from "./components/HybridForm";
+import RoutingUsage from "./components/RoutingUsage";
+import NativeForm from "./components/NativeForm";
 import "./App.css";
 
 const ModelViewer = lazy(() => import("./components/ModelViewer"));
+const AssetLibrary = lazy(() => import("./components/AssetLibrary"));
+const MODES = { text: "Text-to-3D", image: "Image-to-3D", obj: "OBJ Upload",
+  library: "Asset Library", native: "Native Generation" };
 
 const MAX_OBJ_SIZE = 10 * 1024 * 1024;
 const GLB_ENDPOINT = "/api/artifacts/glb";
@@ -21,7 +28,7 @@ class PreviewBoundary extends Component {
   }
 }
 
-function DeferredViewer({ glbUrl, objSource }) {
+function DeferredViewer({ glbUrl, objSource, asset }) {
   const placeholder = useRef(null);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver !== "function");
   const needed = visible || Boolean(glbUrl || objSource);
@@ -44,12 +51,21 @@ function DeferredViewer({ glbUrl, objSource }) {
   }
   return (
     <Suspense fallback={<div className="viewer"><p role="status">Loading 3D preview...</p></div>}>
-      <ModelViewer glbUrl={glbUrl} objSource={objSource} />
+      <ModelViewer glbUrl={glbUrl} objSource={objSource} asset={asset} />
     </Suspense>
   );
 }
 
 function App() {
+  const [mode, setMode] = useState("obj");
+  const [imageWorkflow, setImageWorkflow] = useState("hybrid");
+  const [routingResult, setRoutingResult] = useState(null);
+  const [comparison, setComparison] = useState(null);
+  const [previewStage, setPreviewStage] = useState("after");
+  const [asset, setAsset] = useState(null);
+  const [assetPreview, setAssetPreview] = useState(null);
+  const [assetError, setAssetError] = useState("");
+  const [triangleBudget, setTriangleBudget] = useState("");
   const [backendStatus, setBackendStatus] = useState("Checking...");
   const [providers, setProviders] = useState([]);
   const [provider, setProvider] = useState("demo");
@@ -71,6 +87,31 @@ function App() {
   const exportOptions = glbName && !glbFiles.includes(glbName)
     ? [...glbFiles, glbName]
     : glbFiles;
+  const showingLibrary = mode === "library";
+  const showComparison = mode === "image" && imageWorkflow === "hybrid" && comparison?.filename === glbName;
+  const previewUrl = showingLibrary ? (assetPreview?.asset === asset ? assetPreview.url : null) :
+    showComparison && previewStage === "before" ? `/api${comparison.before_url}` : glbUrl;
+  const previewObj = mode === "obj" ? objSource : null;
+
+  useEffect(() => {
+    if (!showingLibrary || !asset) return;
+    let active = true;
+    let url;
+    import("./assets/libraryExport")
+      .then(({ makeAssetGlb }) => makeAssetGlb(asset))
+      .then(blob => {
+        if (!active) return;
+        url = URL.createObjectURL(blob);
+        setAssetPreview({ asset, url });
+      })
+      .catch(() => {
+        if (active) setAssetError("Could not open this asset.");
+      });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [showingLibrary, asset]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -187,28 +228,35 @@ function App() {
   async function handleGenerate(event) {
     event.preventDefault();
     if (generationRequest.current || readingObj || !objSource || !providers.includes(provider)) return;
+    await runGeneration(async signal => {
+      const result = await generateTexturedGlb({
+        prompt: prompt.trim(), obj_source: objSource, provider, pbr: generatePbr,
+        target_triangles: triangleBudget ? Number(triangleBudget) : undefined,
+      }, signal);
+      if (signal.aborted) return;
+      setGlbName(result.filename);
+      setGenerationMessage(generatePbr ? "PBR GLB ready." :
+        result.is_demo ? "Demo GLB ready." : "Textured GLB ready.");
+    });
+  }
 
+  async function runGeneration(operation) {
+    if (generationRequest.current) return;
     const controller = new AbortController();
     generationRequest.current = controller;
 
     setGenerating(true);
     setGenerationError("");
-    setGenerationMessage("Generating texture and exporting GLB…");
+    setGenerationMessage("Generating and exporting GLB…");
     try {
-      const result = await generateTexturedGlb({
-        prompt: prompt.trim(), obj_source: objSource, provider, pbr: generatePbr,
-      }, controller.signal);
-      if (controller.signal.aborted) return;
-      setGlbName(result.filename);
-      setGenerationMessage(generatePbr ? "PBR GLB ready." :
-        result.is_demo ? "Demo GLB ready." : "Textured GLB ready.");
+      await operation(controller.signal);
     } catch (error) {
       if (controller.signal.aborted) return;
       setGenerationMessage("");
       setGenerationError(error.message);
     } finally {
       generationRequest.current = null;
-      if (!controller.signal.aborted) setGenerating(false);
+      setGenerating(false);
     }
   }
 
@@ -216,7 +264,7 @@ function App() {
     <main className="dashboard">
       <header>
         <h1>PolyGen AI</h1>
-        <p>Generative Text-to-3D Asset Pipeline</p>
+        <p>3D asset creation and material workspace</p>
 
         <div className="backend-status">
           <span
@@ -230,8 +278,25 @@ function App() {
         </div>
       </header>
 
-      <section className="workspace">
+      <nav className="input-modes" aria-label="Input mode">
+        {Object.entries(MODES).map(([id, label]) => (
+          <button key={id} type="button" disabled={generating || readingObj} aria-pressed={mode === id}
+            onClick={() => {
+              if (mode === id) return;
+              setMode(id);
+              setRoutingResult(null);
+              setGlbName("");
+              setComparison(null);
+              setAsset(null);
+              setAssetError("");
+              setGenerationError("");
+              setGenerationMessage("");
+            }}>{label}</button>
+        ))}
+      </nav>
+      <section className={showingLibrary ? "workspace library-workspace" : "workspace"}>
         <div className="prompt-panel">
+          {mode === "obj" && <>
           <h2>Textured GLB Generator</h2>
           <form className="texture-form" onSubmit={handleGenerate} aria-busy={generating}>
             <label htmlFor="texture-prompt">Describe the texture for your OBJ</label>
@@ -264,6 +329,9 @@ function App() {
                 onChange={(event) => setGeneratePbr(event.target.checked)} />
               Generate PBR materials
             </label>
+            <label htmlFor="triangle-budget">QEM triangle budget (optional)</label>
+            <input id="triangle-budget" type="number" min="4" max="100000" step="1"
+              disabled={generating} value={triangleBudget} onChange={event => setTriangleBudget(event.target.value)} />
             {!objSource && <p>Select an OBJ below to generate a GLB.</p>}
             <button
               type="submit"
@@ -273,10 +341,6 @@ function App() {
               Generate Textured GLB
             </button>
           </form>
-          {generating && <progress className="generation-progress" aria-label="GLB generation" />}
-          <p className="generation-message" role="status">{generationMessage}</p>
-          {generationError && <p role="alert">{generationError}</p>}
-
           <div className="upload-section">
             <h3>Preview an OBJ Model</h3>
             <p>Upload a local 3D mesh to inspect its geometry.</p>
@@ -305,8 +369,67 @@ function App() {
               Show Sample Model
             </button>
           </div>
+          </>}
 
-          <div className="upload-section">
+          {mode === "image" && <nav className="input-modes" aria-label="Image workflow">
+            {[["provider", "Image providers"], ["hybrid", "Offline hybrid"]].map(([key, label]) =>
+              <button key={key} type="button" aria-pressed={imageWorkflow === key} disabled={generating}
+                onClick={() => {
+                  if (imageWorkflow === key) return;
+                  setImageWorkflow(key);
+                  setComparison(null);
+                  setGlbName("");
+                  setGenerationError("");
+                  setGenerationMessage("");
+                }}>{label}</button>)}
+          </nav>}
+          {mode === "image" && imageWorkflow === "hybrid" && <HybridForm busy={generating} run={runGeneration}
+            onCancel={() => {
+              generationRequest.current?.abort();
+              setGenerationMessage("Cancellation requested.");
+            }}
+            onResult={result => {
+              setComparison(result.quality && result.before_url ? result : null);
+              setRoutingResult(result);
+              setPreviewStage("after");
+              setGlbName(result.filename);
+              setGenerationMessage(result.engine === "remote-triposr" ? "Remote fallback GLB ready." :
+                result.cache_hit ? "Hybrid GLB ready from cache." : "Hybrid GLB ready.");
+            }} />}
+          {(mode === "text" || (mode === "image" && imageWorkflow === "provider")) && <InferenceForm key={mode} mode={mode}
+            onCancel={() => {
+              generationRequest.current?.abort();
+              setGenerationMessage("Cancellation requested.");
+            }}
+            busy={generating} run={runGeneration} onResult={result => {
+              setGlbName(result.filename);
+              setRoutingResult(result.engine ? result : null);
+              setGenerationMessage(`GLB ready · ${result.provider}${result.cache_hit ? " · Cached" : ""}`);
+            }} />}
+          {showingLibrary && <Suspense fallback={<p role="status">Loading asset library…</p>}>
+            <AssetLibrary selected={asset} onSelect={value => {
+              if (value === asset) return;
+              setAssetError("");
+              setAssetPreview(null);
+              setAsset(value);
+            }} />
+          </Suspense>}
+          {mode === "native" && <NativeForm busy={generating} run={runGeneration} onResult={result => {
+            setGlbName(result.filename);
+            setRoutingResult(result);
+            setGenerationMessage("Native procedural GLB ready.");
+          }} />}
+          {showingLibrary && asset && !previewUrl && !assetError && <p role="status">Preparing asset preview…</p>}
+          {assetError && <p role="alert">{assetError}</p>}
+          {generating && <progress className="generation-progress" aria-label="GLB generation" />}
+          {generating && (mode === "native" || mode === "text") && <button type="button" onClick={() => {
+            generationRequest.current?.abort();
+            setGenerationMessage("Cancellation requested.");
+          }}>Cancel generation</button>}
+          {generationMessage && <p className="generation-message" role="status">{generationMessage}</p>}
+          {generationError && <p role="alert">{generationError}</p>}
+
+          {!showingLibrary && <div className="upload-section">
             <label htmlFor="glb-export">Exported GLB</label>
             <select
               id="glb-export"
@@ -318,19 +441,41 @@ function App() {
             </select>
             {glbError && <p role="status">Could not load the GLB export list.</p>}
             {glbUrl && <p><a href={`${glbUrl}?download=true`} download={glbName}>Download GLB</a></p>}
-          </div>
+          </div>}
         </div>
 
         <div className="viewer-panel">
-          <h2>3D Preview</h2>
+          <h2>{asset?.name ?? "3D Preview"}</h2>
+          {showComparison && <nav className="input-modes hybrid-comparison" aria-label="Texture comparison">
+            {["before","after"].map(stage => <button key={stage} type="button"
+              aria-pressed={previewStage === stage} onClick={() => setPreviewStage(stage)}>
+              {stage === "before" ? "Before projection" : "After projection"}
+            </button>)}
+          </nav>}
 
-          <PreviewBoundary key={glbUrl ?? (objSource ? objRevision : "sample")}>
-            <DeferredViewer glbUrl={glbUrl} objSource={objSource} />
-          </PreviewBoundary>
+          {(previewUrl || mode === "obj") ? (
+            <PreviewBoundary key={previewUrl ?? (previewObj ? objRevision : "sample")}>
+              <DeferredViewer glbUrl={previewUrl} objSource={previewObj} asset={previewUrl && showingLibrary ? asset : null} />
+            </PreviewBoundary>
+          ) : <div className="viewer viewer-empty"><p>{showingLibrary ?
+            "Select an asset to preview it." : "A completed reconstruction or generation will appear here."}</p></div>}
 
           <p>Left drag: Rotate | Right drag: Pan | Scroll: Zoom</p>
+          {showComparison && <div className="hybrid-results">
+            <p>{comparison.quality.method === "refinement" ? "Existing mesh refinement" :
+              `Fit method: ${comparison.quality.method}${comparison.quality.preset ? ` (${comparison.quality.preset})` : ""}`}.
+              {" "}Projected {(comparison.quality.painted_uv_fraction * 100).toFixed(1)}% of occupied UV texels.</p>
+            <table>
+              <thead><tr><th>Reference</th><th>SSIM</th><th>Silhouette IoU</th><th>Colour similarity</th></tr></thead>
+              <tbody>{Object.entries(comparison.quality[previewStage]).map(([view, scores]) => <tr key={view}>
+                <th scope="row">{view}</th><td>{scores.ssim.toFixed(3)}</td>
+                <td>{scores.silhouette_iou.toFixed(3)}</td><td>{scores.colour_similarity.toFixed(3)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
         </div>
       </section>
+      {["text","native","image"].includes(mode) && <RoutingUsage result={routingResult} busy={generating} />}
     </main>
   );
 }

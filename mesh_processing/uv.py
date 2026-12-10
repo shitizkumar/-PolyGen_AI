@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
+from mesh_processing.decimation import decimate_mesh
+
 
 def _obj_index(value: str, count: int) -> int:
     index = int(value)
@@ -118,8 +120,19 @@ def _fill_uvs(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return mapped
 
 
+def generate_triangle_uvs(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Use the existing padded triangle atlas for geometry without authored UVs."""
+    _validate_geometry(mesh)
+    chart_source = trimesh.Trimesh(
+        vertices=mesh.vertices, faces=mesh.faces, process=False,
+        visual=trimesh.visual.TextureVisuals(uv=np.full((len(mesh.vertices), 2), 2.0)),
+    )
+    return _fill_uvs(chart_source)
+
+
 def load_uv_mesh(
-    path: Path, *, max_vertices: int = 300_000, max_triangles: int = 100_000
+    path: Path, *, max_vertices: int = 300_000, max_triangles: int = 100_000,
+    target_triangles: int | None = None, require_uv: bool = False,
 ) -> trimesh.Trimesh:
     """Load an OBJ, preserve authored UVs and return a UV-mapped triangle mesh."""
     path = Path(path)
@@ -136,6 +149,14 @@ def load_uv_mesh(
     except (OSError, ValueError, TypeError, IndexError, OverflowError) as exc:
         raise ValueError(f"Unable to load OBJ: {exc}") from exc
     _validate_geometry(mesh)
+    if require_uv and np.any(mesh.visual.uv[mesh.faces, 0] == 2):
+        raise ValueError("The baked texture requires complete authored UVs.")
+    if target_triangles is not None and len(mesh.faces) > target_triangles:
+        if np.any(mesh.visual.uv[mesh.faces, 0] != 2):
+            raise ValueError("QEM optimization requires an OBJ without authored UVs.")
+        geometry = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=False)
+        mesh = decimate_mesh(geometry, target_triangles).mesh
+        mesh.visual = trimesh.visual.TextureVisuals(uv=np.full((len(mesh.vertices), 2), 2.0))
     mesh.visual.material = trimesh.visual.material.SimpleMaterial()
     mesh = _fill_uvs(mesh)
     uv = np.asarray(mesh.visual.uv)
