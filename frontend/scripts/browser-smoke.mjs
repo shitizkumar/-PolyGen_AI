@@ -298,7 +298,7 @@ try {
     .find(button => button.textContent === ${JSON.stringify(label)}).click()`)
   await mode('Text-to-3D')
   await until('native text form', () => evaluate(
-    'document.querySelector("#text-provider")?.value === "native" && document.querySelector(".texture-form [role=status]").textContent.includes("Offline")',
+    'document.querySelector("#shape-prompt") && document.querySelector(".texture-form [role=status]").textContent.includes("Offline")',
   ))
   await evaluate('document.querySelector("#shape-prompt").focus()')
   await send('Input.insertText', { text: 'a dragon with feathers' })
@@ -307,23 +307,20 @@ try {
     'document.querySelector("[role=alert]")?.textContent.includes("Unknown object") && !document.querySelector("a[download]")',
   ))
   await evaluate('document.querySelector("#shape-prompt").select()')
-  await send('Input.insertText', { text: 'a ceramic lamp on a wooden table beside a blue steel box' })
+  await send('Input.insertText', { text: 'लकड़ी की मेज़ पर लाल मिट्टी का गमला बनाओ।' })
   await evaluate('document.querySelector(".texture-form button[type=submit]").click()')
   await until('text composition rendered', () => evaluate(
     'document.querySelector(".generation-message")?.textContent.includes("Native composition") && !!document.querySelector("a[download]") && !!document.querySelector(".material-inspector")',
   ))
+  await evaluate('document.querySelector("#shape-prompt").select()')
+  await send('Input.insertText', { text: 'lakdi ki table par laal mitti ka gamla banao' })
   await evaluate('document.querySelector(".texture-form button[type=submit]").click()')
   await until('cached composition', () => evaluate(
     'document.querySelector(".generation-message")?.textContent.includes("Cached")',
   ))
-  await evaluate(`(() => {
-    const selector = document.querySelector("#text-provider");
-    selector.value = "shap-e";
-    selector.dispatchEvent(new Event("change", { bubbles: true }));
-  })()`)
-  await until('disabled text inference', () => evaluate(
-    'document.querySelector(".texture-form [role=status]").textContent.includes("not configured") && document.querySelector("button[type=submit]").disabled',
-  ))
+  const textCapabilities = await (await fetch(`${api}/generation/status`)).json()
+  assert.equal(textCapabilities.available, false)
+  assert.equal(textCapabilities.prompt_synthesis, false)
   await mode('Image-to-3D')
   await evaluate(`document.querySelector('[aria-label="Image workflow"] button:first-child').click()`)
   const photo = join(scratch, 'object.png')

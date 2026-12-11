@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import cache
 import re
+import unicodedata
 
 from native_engine.components import COMPONENTS
 from native_engine.engine import MATERIALS, catalog
@@ -40,6 +41,33 @@ ANGLE = re.compile(r"\brotated\s+(-?\d{1,3}(?:\.\d+)?)\s*(?:degrees?|deg)\b")
 DIMENSION = re.compile(r"(?<!\w)(\d{1,2}(?:\.\d+)?)\s*(?:m|metres?|meters?)\s+(wide|tall|deep)\b")
 SCALE = re.compile(r"\bscaled\s+(\d(?:\.\d+)?)\s*x\b")
 WORDS = re.compile(r"\S+")
+TRANSLATIONS = {
+    "एक": "a", "ek": "a",
+    "कुर्सी": "chair", "kursi": "chair", "मेज़": "table", "मेज": "table", "mez": "table",
+    "गमला": "pot", "gamla": "pot", "पेड़": "tree", "ped": "tree",
+    "बेंच": "bench", "दीपक": "lamp", "दीया": "lamp", "dabba": "box", "डिब्बा": "box",
+    "पुल": "bridge", "पत्थर": "rock", "गोला": "sphere", "gola": "sphere",
+    "लकड़ी की": "wooden", "लकड़ी का": "wooden", "lakdi ki": "wooden", "lakdi ka": "wooden",
+    "धातु की": "metal", "धातु का": "metal", "dhaatu ka": "metal",
+    "मिट्टी का": "ceramic", "mitti ka": "ceramic",
+    "लाल": "red", "laal": "red", "lal": "red", "नीला": "blue", "नीली": "blue",
+    "neela": "blue", "neeli": "blue", "हरा": "green", "हरी": "green", "hara": "green",
+    "काला": "black", "काली": "black", "kaala": "black", "सफेद": "white",
+    "सफ़ेद": "white", "safed": "white", "पीला": "yellow", "peela": "yellow",
+    "छोटा": "small", "छोटी": "small", "chota": "small", "chhota": "small",
+    "बड़ा": "large", "बड़ी": "large", "bada": "large", "badi": "large",
+    "और": "and", "aur": "and", "मीटर": "m", "meter": "m",
+    "चौड़ा": "wide", "chauda": "wide", "ऊँचा": "tall", "ऊंचा": "tall", "uncha": "tall",
+    "गहरा": "deep", "gehra": "deep",
+}
+TRANSLATION_PATTERN = re.compile(r"(?<!\S)(?:" + "|".join(
+    sorted(TRANSLATIONS, key=len, reverse=True)) + r")(?!\S)")
+POSTPOSITIONS = {
+    "पर": "on", "के ऊपर": "on", "par": "on", "ke upar": "on",
+    "के नीचे": "under", "ke neeche": "under", "के पास": "beside", "ke paas": "beside",
+    "के बगल में": "beside", "ke bagal mein": "beside",
+}
+POSTPOSITION_PATTERN = re.compile(r"\s+(" + "|".join(POSTPOSITIONS) + r")\s+")
 
 
 class UnsupportedPrompt(ValueError):
@@ -122,7 +150,14 @@ def parse_subject(phrase):
 
 
 def parse_prompt(text, seed=0, target_triangles=None):
-    text = " ".join(text.casefold().strip().rstrip(".").split())
+    text = " ".join(unicodedata.normalize("NFC", text).casefold().strip().rstrip(".।!?").split())
+    text = re.sub(r"\s+(?:बनाओ|बनाएँ|बनाइए|बना दो|banao|bana do)$", "", text)
+    text = text.translate(str.maketrans("०१२३४५६७८९", "0123456789"))
+    postposition = POSTPOSITION_PATTERN.split(text)
+    if len(postposition) == 3 and not RELATION_PATTERN.search(text):
+        reference, relation, subject = postposition
+        text = f"{subject} {POSTPOSITIONS[relation]} {reference}"
+    text = TRANSLATION_PATTERN.sub(lambda match: TRANSLATIONS[match[0]], text)
     text = re.sub(r",(?=\s+(?:" + "|".join(RELATIONS) + r")\s)", "", text)
     text = re.sub(r"^(?:please )?(?:(?:create|make|build|generate) )?", "", text, count=1)
     segments = RELATION_PATTERN.split(text)

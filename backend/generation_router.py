@@ -8,7 +8,7 @@ import json
 
 from fastapi import HTTPException
 
-from backend import image_provider
+from backend import image_provider, prompt_synthesis
 from backend.hybrid_provider import MAX_REFERENCE, run_hybrid
 from backend.remote_triposr import configuration, decode_part
 from backend.schemas import CompositionRequest, HybridImageRequest, NativeGenerationRequest
@@ -17,7 +17,7 @@ from native_engine.composition_cache import CACHE_VERSION
 from native_engine.engine import ENGINE_VERSION, catalog
 from native_engine.prompt import UnsupportedPrompt, parse_prompt
 
-VERSION = 1
+VERSION = 2
 
 
 @cache
@@ -51,11 +51,21 @@ def request_key(kind, payload, consent, triangle_limit, vertex_limit):
         try:
             body = asdict(parse_prompt(payload.prompt,payload.seed,payload.target_triangles))
         except UnsupportedPrompt:
-            pass
+            body = [body, prompt_synthesis.VERSION, prompt_synthesis.configuration()]
     content = json.dumps([VERSION,ENGINE_VERSION,CACHE_VERSION,hybrid_cache.VERSION,
                           catalog_digest(),triangle_limit,vertex_limit,kind,consent,body],
                          sort_keys=True,separators=(",",":"))
     return sha256(content.encode()).hexdigest()
+
+
+def text_plan(request):
+    try:
+        return parse_prompt(request.prompt, request.seed, request.target_triangles), False
+    except UnsupportedPrompt as exc:
+        config = prompt_synthesis.configuration()
+        if config is None:
+            raise HTTPException(422, str(exc)) from exc
+    return prompt_synthesis.synthesize(request, config), True
 
 
 def run(claim, store, directory, native, composition, result_for):
@@ -66,10 +76,7 @@ def run(claim, store, directory, native, composition, result_for):
         return {**outcome,"engine":"native","route_confidence":1.0,"decision":"Exact catalog preset"}
     if kind == "routed-text":
         request = CompositionRequest.model_validate_json(claim.payload.prompt)
-        try:
-            plan = parse_prompt(request.prompt,request.seed,request.target_triangles)
-        except UnsupportedPrompt as exc:
-            raise HTTPException(422,str(exc)) from exc
+        plan, synthesized = text_plan(request)
         # Single catalog subjects with exact geometry parameters use the native
         # path. Relations, seed-sensitive layout or yaw use the composer.
         subject = plan.objects[0]
@@ -80,9 +87,11 @@ def run(claim, store, directory, native, composition, result_for):
                 depth=subject.depth,target_triangles=request.target_triangles)
             store.set_route_engine(claim.id,"native")
             outcome = native(spec,claim.id).model_dump(mode="json")
-            return {**outcome,"engine":"native","route_confidence":1.0,"decision":"Exact single-preset intent"}
-        outcome = composition(request,claim.id).model_dump(mode="json")
-        return {**outcome,"engine":"composition","route_confidence":1.0,"decision":"Supported native intent"}
+            return {**outcome,"engine":"native","route_confidence":None if synthesized else 1.0,
+                    "decision":"Groq planned a native preset" if synthesized else "Exact single-preset intent"}
+        outcome = composition(plan,claim.id).model_dump(mode="json")
+        return {**outcome,"engine":"composition","route_confidence":None if synthesized else 1.0,
+                "decision":"Groq planned a native composition" if synthesized else "Supported native intent"}
     active = lambda: store.owns(claim)
     try:
         outcome = run_hybrid(claim.payload.obj,directory,claim.id,active)

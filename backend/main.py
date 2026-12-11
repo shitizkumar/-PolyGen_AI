@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from backend import image_provider, text_provider
+from backend import image_provider, prompt_synthesis, text_provider
 from backend.job_store import Claim, JobInput, JobQueueFull
 from backend.jobs import GenerationJobs
 from backend.uploads import busy, read_json
@@ -245,7 +245,8 @@ async def _wait_for_job(job_id: str):
 
 def _execute_job(claim: Claim) -> dict:
     kind = claim.payload.kind.split(":",1)[0]
-    if (kind == "image-remote" or (kind == "routed-image" and claim.payload.provider == "consented")
+    if (kind in ("routed-text", "native-text") or kind == "image-remote"
+            or (kind == "routed-image" and claim.payload.provider == "consented")
             or (kind in ("texture","texture-pbr") and claim.payload.provider != "demo")):
         with metered_job(generation_jobs.store,claim) as meter:
             return _execute_metered(claim,meter)
@@ -285,7 +286,8 @@ def _execute_metered(claim: Claim, meter) -> dict:
             result = _run_native(NativeGenerationRequest.model_validate_json(payload.prompt), claim.id)
         elif kind == "native-text":
             spec = CompositionRequest.model_validate_json(payload.prompt)
-            result = _run_composition(spec, claim.id)
+            plan, _ = generation_router.text_plan(spec)
+            result = _run_composition(plan, claim.id)
         elif kind == "image-hybrid" and payload.obj is not None:
             result = run_hybrid(payload.obj, GLB_EXPORT_DIR, claim.id, lambda: generation_jobs.store.owns(claim))
         elif kind in ("routed-native","routed-text","routed-image"):
@@ -398,18 +400,20 @@ def _run_native(spec, job_id):
           openapi_extra=_json_schema(CompositionRequest))
 async def submit_composition_job(request: Request):
     spec = await read_json(request, CompositionRequest, 4096, upload_slots, UPLOAD_TIMEOUT_SECONDS)
+    owner = None
     try:
         parse_prompt(spec.prompt, spec.seed, spec.target_triangles)
     except UnsupportedPrompt as exc:
-        raise HTTPException(422, str(exc)) from exc
-    return _submission(await _enqueue(JobInput("native-text", spec.model_dump_json())))
+        if prompt_synthesis.configuration() is None:
+            raise HTTPException(422, str(exc)) from exc
+        owner = principal(request)
+    return _submission(await _enqueue(JobInput("native-text", spec.model_dump_json()), owner))
 
 
-def _run_composition(spec, job_id):
+def _run_composition(plan, job_id):
     budget = GenerationBudget(max_triangles=min(12_000, settings.max_triangles),
                               max_vertices=min(36_000, settings.max_vertices))
     try:
-        plan = parse_prompt(spec.prompt, spec.seed, spec.target_triangles)
         filename, cache_hit = publish_composition(plan, budget, GLB_EXPORT_DIR, job_id)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -436,7 +440,8 @@ def serve_obj_artifact(filename: str):
 @app.get("/generation/status")
 def generation_status():
     available, message = text_provider.availability()
-    return {"available": available, "model": "shap-e", "message": message}
+    return {"available": available, "model": "shap-e", "message": message,
+            "prompt_synthesis": prompt_synthesis.configuration() is not None}
 
 
 @app.post("/generate", response_model=GenerationResponse,

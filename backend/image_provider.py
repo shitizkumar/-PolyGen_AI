@@ -1,4 +1,4 @@
-"""Local, opt-in image reconstruction with a baked texture export contract."""
+"""Remote, notebook and external multiview reconstruction adapters."""
 
 import base64
 import binascii
@@ -29,18 +29,10 @@ def _file(path):
 
 
 def availability():
-    root, weights = settings.triposr_root, settings.triposr_weights
-    background = settings.triposr_background_model
-    single = bool(
-        _file(settings.triposr_python) and root and _file(root / "run.py")
-        and weights and _file(weights / "config.yaml") and _file(weights / "model.ckpt")
-        and _file(background) and background.name == "u2net.onnx"
-    )
-    return {"available": single, "multiview": _file(settings.multiview_adapter),
+    return {"available": False, "multiview": _file(settings.multiview_adapter),
             "remote": remote_triposr.configuration() is not None,
             "model": "TripoSR",
-            "message": "Local TripoSR is configured." if single else
-                       "Single-view inference is unavailable. Local TripoSR is not configured."}
+            "message": "Local single-view inference is unavailable. Use offline hybrid reconstruction or configured remote TripoSR."}
 
 
 def unpack_views(views):
@@ -69,10 +61,10 @@ def unpack_views(views):
 
 
 def require_provider(count):
-    option = "available" if count == 1 else "multiview"
-    if not availability()[option]:
-        kind = "Single-view" if count == 1 else "Multi-view"
-        raise HTTPException(503, f"{kind} reconstruction is unavailable. Configure a local provider.")
+    if count == 1:
+        raise HTTPException(503, availability()["message"])
+    if not _file(settings.multiview_adapter):
+        raise HTTPException(503, "Multi-view reconstruction is unavailable. Configure a local adapter.")
 
 
 def reconstruct(payload, output_dir, job_id):
@@ -94,27 +86,17 @@ def reconstruct(payload, output_dir, job_id):
         output.mkdir()
         environment = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
         # The adapter is installed by the operator and receives no user-controlled command arguments.
-        if provider == "TripoSR":
-            command = [str(settings.triposr_python), str(Path(__file__).with_name("triposr_runner.py")),
-                       str(settings.triposr_root), str(settings.triposr_weights), str(output), *inputs]
-            environment["U2NET_HOME"] = str(settings.triposr_background_model.parent)
-            environment.setdefault("OMP_NUM_THREADS", "4")
-            mesh_folder = output / "0"
-            cwd = settings.triposr_root
-        else:
-            command = [sys.executable, str(settings.multiview_adapter), str(output), *inputs]
-            mesh_folder = output
-            cwd = workspace
+        command = [sys.executable, str(settings.multiview_adapter), str(output), *inputs]
         try:
             with _inference:
-                process = subprocess.run(command, cwd=cwd, env=environment, timeout=settings.image_timeout,
+                process = subprocess.run(command, cwd=workspace, env=environment, timeout=settings.image_timeout,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL, check=False)
             if process.returncode == 3:
                 raise HTTPException(422, "Provider could not decode the supplied images.")
             process.check_returncode()
-            mesh = mesh_folder / "mesh.obj"
-            texture = mesh_folder / "texture.png"
+            mesh = output / "mesh.obj"
+            texture = output / "texture.png"
             if mesh.stat().st_size > 32 * 1024 * 1024:
                 raise ValueError("Reconstruction mesh exceeds the OBJ size limit.")
             _publish(mesh, texture, output_dir, job_id)

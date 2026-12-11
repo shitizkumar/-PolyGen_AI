@@ -1,6 +1,6 @@
 # PolyGen AI
 
-PolyGen turns an uploaded Wavefront OBJ into a textured, self-contained GLB that you can preview and download in the browser. The offline demo assigns a deterministic solid-color texture. Optional providers add Stable Diffusion texturing and local Shap-E prompt-to-OBJ generation.
+PolyGen builds browser-ready GLBs from catalog geometry, text prompts, reference photos or uploaded Wavefront OBJs. Optional providers add Groq prompt synthesis, remote TripoSR reconstruction and remote Stable Diffusion texturing.
 
 ## Architecture
 
@@ -9,7 +9,7 @@ React + Three.js -> FastAPI -> durable SQLite queue -> generation workers
                               |-> OBJ validation and UV atlas
                               |-> demo or Stable Diffusion texture
                               |-> verified GLB -> artifact storage
-                              |-> optional local Shap-E -> OBJ artifact
+                              |-> offline prompt parser -> native GLB
 ```
 
 The browser submits texture jobs and polls their status. The synchronous texture endpoint remains available for scripts. The API validates requests and commits each accepted job to SQLite before returning a job ID. Workers claim jobs transactionally, renew a lease while processing, and store the final outcome. The API can read that outcome from any process using the same local database. Mesh processing preserves authored UVs and fills missing corners with padded triangle charts. The exporter validates geometry, UVs, and embedded image data before publishing the GLB.
@@ -18,7 +18,6 @@ The browser submits texture jobs and polls their status. The synchronous texture
 |---|---|
 | `backend/` | API, upload admission, request telemetry, SQLite job storage, and worker lifecycle |
 | `polygen_core.py` | Shared paths and prompt validation for the API and both generation engines |
-| `generation_engine/` | Shap-E loading, inference, OBJ validation, and export |
 | `mesh_processing/` and `texture_engine/` | OBJ and UV preparation, texture providers, and PNG validation |
 | `export_engine/` | Textured OBJ and GLB export |
 | `frontend/` | Browser workflow and 3D viewer |
@@ -68,9 +67,8 @@ The following paths are relative to FastAPI. Prefix each path with `/api` when u
 | `POST /generation/texture` | Waits for completion and returns `201` with the same result |
 | `GET /artifacts/glb` | Lists exported GLBs |
 | `GET /artifacts/glb/{filename}` | Previews a GLB. Use `?download=true` for attachment delivery |
-| `GET /generation/status` | Reports local Shap-E configuration and dependency availability |
-| `POST /generate` | Runs optional Shap-E and waits for an OBJ download path |
-| `POST /generation/text/jobs` | Queues an optional Shap-E job and returns its status URL |
+| `GET /generation/status` | Reports optional Groq prompt synthesis availability |
+| `POST /generation/text/native/jobs` | Queues prompt-to-native-GLB generation |
 | `GET /metrics` | Prometheus-format per-process HTTP and job metrics |
 
 Submit a job from PowerShell and poll the returned URL.
@@ -87,7 +85,7 @@ Poll at a modest interval until the job reaches a terminal state. Use the return
 ### Optional AI providers
 
 - **Stable Diffusion texture generation.** Configure `SD_BASE_URL` with the HTTPS base URL of an Automatic1111-compatible API, plus `SD_USERNAME`, `SD_PASSWORD`, and `SD_MODEL`. Optional overrides are `SD_SEED`, `SD_WIDTH`, `SD_HEIGHT`, and `SD_TIMEOUT`. This sends the prompt to the configured service. Depth conditioning is currently unavailable.
-- **Shap-E text-to-3D.** Follow the [upstream Shap-E installation instructions](https://github.com/openai/shap-e), with a PyTorch build suited to your CPU or CUDA environment. Set `POLYGEN_TEXT_TO_3D=true` in the server environment, then send `{"prompt":"a ceramic vase"}` to `POST /generate`. The first enabled request initializes the model and may download weights. Successful requests return a `model_path` URL. The default API responds with `503` when optional inference is unavailable. The offline container image excludes model dependencies.
+- **Legacy OBJ endpoints.** Older inference endpoints return HTTP 503. Existing generated OBJ artifacts remain downloadable.
 
 ## Deployment
 
@@ -302,27 +300,19 @@ The workspace offers four input modes.
 
 | Mode | Geometry, materials and delivery |
 | --- | --- |
-| Text-to-3D | Optional local Shap-E reconstruction from text, followed by UV generation and a downloadable GLB with labeled procedural PBR maps. Existing OBJ routes remain available. |
-| Image-to-3D | JPG, PNG and WebP thumbnails and local TripoSR for a single image. Two to four images require a configured multi-view adapter. Successful reconstructions keep the provider's mesh, UV atlas and baked base-color texture. |
+| Text-to-3D | Native composition from English, Hindi and Hinglish prompts, with optional Groq prompt synthesis. |
+| Image-to-3D | Offline hybrid reconstruction, consented remote TripoSR, hosted notebook import, and an optional multi-view adapter. |
 | OBJ Upload | Interactive OBJ preview and optional QEM triangle budget before UV generation and GLB export. The geometry-only reducer rejects reductions that would discard authored UVs. Choose a labeled offline demo texture or a configured Stable Diffusion provider. |
 | Asset Library | Fifteen original low-poly models across furniture, vehicles, buildings, nature, and game props. Browse generated thumbnails, filter and search, inspect a model, adjust its materials, and download a customized GLB locally. The library works with a locally served production frontend and the API disconnected. |
 
 The viewer uses the glTF base color, roughness, metalness, and normal channels when present. For packed metallic-roughness textures, the inspector previews green for roughness and blue for metalness. Roughness, metalness and normal strength update the preview, and Reset Materials restores the loaded values. Library GLB downloads include edited factors and base colors. Server-produced GLB downloads contain the published materials.
 
-### Local image providers
-
-The base application installs no model dependencies, downloads no image-model weights, and uses no paid service. TripoSR must be provisioned in a separate Python environment using its upstream setup. Use a trusted local checkout and trusted model files. The server invokes the CLI's baked OBJ output and packages the baked PNG as the GLB base-color texture. Consult [TripoSR setup and license](https://github.com/VAST-AI-Research/TripoSR) and the [upstream model card](https://huggingface.co/stabilityai/TripoSR).
+### External multi-view adapter
 
 | Variable | Expected value |
 | --- | --- |
-| `POLYGEN_TRIPOSR_PYTHON` | Absolute path to the Python executable in the separate TripoSR environment |
-| `POLYGEN_TRIPOSR_ROOT` | Absolute path to the TripoSR checkout containing `run.py` |
-| `POLYGEN_TRIPOSR_WEIGHTS` | Absolute directory with `config.yaml` and `model.ckpt` |
-| `POLYGEN_TRIPOSR_BACKGROUND_MODEL` | Absolute path to the upstream `u2net.onnx` downloaded for rembg |
 | `POLYGEN_MULTIVIEW_ADAPTER` | Optional absolute path to a trusted Python adapter |
 | `POLYGEN_IMAGE_TIMEOUT` | Provider subprocess timeout in seconds. Defaults to 300. |
-
-Cache the `facebook/dino-vitb16` tokenizer's `config.json` in the Hugging Face cache visible to the server user. The upstream tokenizer fetches this configuration even when the main TripoSR checkpoint is local. The runner sets Hugging Face offline flags. The current CLI settings use a 128-cell marching-cubes resolution and a 1024-pixel texture atlas. [Upstream tokenizer implementation](https://github.com/VAST-AI-Research/TripoSR/blob/main/tsr/models/tokenizers/image.py)
 
 A multi-view adapter runs as `python adapter.py OUTPUT_DIR VIEW_0 VIEW_1 [VIEW_2 VIEW_3]`, using the API's Python interpreter. It may delegate to a separately provisioned tool. It must decode and bound the images before inference, fuse the ordered views into one reconstruction, and write `mesh.obj` with complete normalized UVs and a baked RGB/RGBA `texture.png` in the output directory. Exit code 3 reports an invalid input image. Configure process resource limits and network policy at deployment if using an adapter. The repo supplies the adapter interface and tests its handoff with a fixture. A multi-view model is provisioned separately.
 
@@ -466,7 +456,7 @@ The isolated backend suite passed 162 tests, including the previous 158. Fronten
 
 ## Phase 2 native text composition
 
-**Text-to-3D** defaults to **Native composition (offline)**. The legacy local Shap-E flow remains selectable. Native text submits to `POST /generation/text/native/jobs` with `prompt`, optional unsigned 32-bit `seed` and optional `target_triangles`. The response uses the existing durable queue and GLB download links. Completed jobs include `cache_hit`.
+**Text-to-3D** submits to `POST /generation/text/native/jobs` with `prompt`, optional unsigned 32-bit `seed` and optional `target_triangles`. The response uses the durable queue and GLB download links. Completed jobs include `cache_hit`.
 
 ### Supported prompts
 
@@ -591,3 +581,15 @@ Timings include the TestClient HTTP path, durable queue, and polling on Windows.
 A supplementary local probe of the upstream camera capture, resized from 3024 x 4032 to a 384 x 512 PNG, was rejected at foreground extraction because the background was textured. This probe is outside the 112-request benchmark. The new smooth-background support is verified by a labeled gradient fixture. Real-reference success on the probed set remains unverified.
 
 All 190 backend tests passed, including the existing 184. The frontend unit test, lint, production build and Chrome smoke test passed. Browser checks covered routed preset, text and hybrid generation, the native default image workflow, repeat cache reuse, and the routing and budget dashboard. Backend tests additionally used a transport fixture to verify no dispatch without consent, conservative charging after a failed attempt, and a blocked retry at the budget ceiling.
+
+## Phase 5 multilingual prompts and optional Groq synthesis
+
+Both text generation endpoints use the offline parser first. The vocabulary covers common objects, colors, materials, sizes and simple postpositions in English, Hindi and Hinglish. Try `लकड़ी की मेज़ पर लाल मिट्टी का गमला बनाओ।` or `lakdi ki table par laal mitti ka gamla banao`.
+
+Set `POLYGEN_GROQ_API_KEY` and `POLYGEN_GROQ_MODEL` in the API process to allow it to send unrecognized prompts to Groq. Choose a model that supports JSON Schema structured output. The default Docker Compose API network is internal. A Groq-enabled container needs both variables and HTTPS egress. [Groq structured outputs](https://console.groq.com/docs/structured-outputs)
+
+The outbound JSON request is capped at 12,000 UTF-8 bytes and `POLYGEN_GROQ_MAX_COMPLETION_TOKENS` defaults to 512. The API validates the schema, catalog IDs, relations and geometry limits before using the plan. A per-process cache holds up to 256 validated plans, including explicit unsupported results. The engine applies the seed and triangle budget after cache lookup.
+
+Each outbound attempt reserves `POLYGEN_GROQ_PRICE_PAISE` against the monthly budget and user remote-attempt quota. The fixed estimate defaults to 10 paise. Set it to cover the selected model and token cap. The ledger records the charge at dispatch.
+
+The offline benchmark matched all 18 labeled parser and routing cases across the three languages, with 12 successful local or cached jobs, six expected rejections, and zero external calls. Run `python -B -m scripts.benchmark_prompt` to reproduce the fixtures and measure API readiness. Add `--baseline 6223537` to compare startup with Phase 4. The Groq tests use a simulated provider to verify response validation, cache reuse and budget enforcement.

@@ -10,7 +10,6 @@ RUN python -m pip install --no-cache-dir -r requirements-production.txt \
 COPY polygen_core.py .
 COPY backend backend
 COPY export_engine export_engine
-COPY generation_engine generation_engine
 COPY native_engine native_engine
 COPY scripts/evaluate_reconstruction.py scripts/
 COPY frontend/src/assets/*Catalog.json frontend/src/assets/

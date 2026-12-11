@@ -16,7 +16,6 @@ function dataUrl(file) {
 export default function InferenceForm({ mode, run, busy, onResult, onCancel }) {
   const [capabilities, setCapabilities] = useState(null);
   const [prompt, setPrompt] = useState("");
-  const [textProvider, setTextProvider] = useState("native");
   const [seed, setSeed] = useState("0");
   const [triangleBudget, setTriangleBudget] = useState("");
   const [provider, setProvider] = useState("local");
@@ -58,8 +57,7 @@ export default function InferenceForm({ mode, run, busy, onResult, onCancel }) {
 
   const multi = files.length > 1;
   const remote = provider === "remote";
-  const nativeText = !image && textProvider === "native";
-  const available = nativeText || (remote ? capabilities?.remote && !multi :
+  const available = !image || (remote ? capabilities?.remote && !multi :
     multi ? capabilities?.multiview : capabilities?.available);
 
   function submit(event) {
@@ -68,11 +66,11 @@ export default function InferenceForm({ mode, run, busy, onResult, onCancel }) {
       const payload = image ? { views: await Promise.all(files.map(({ file }) => dataUrl(file))),
         provider, allow_remote_upload: remote && consent } :
         { prompt: prompt.trim() };
-      if (nativeText) {
+      if (!image) {
         payload.seed = Number(seed);
         if (triangleBudget) payload.target_triangles = Number(triangleBudget);
       }
-      const result = await generateGlb(image ? "image" : nativeText ? "text/native" : "text/glb", payload, signal);
+      const result = await generateGlb(image ? "image" : "text/native", payload, signal);
       if (!signal.aborted) onResult(result);
     });
   }
@@ -97,7 +95,9 @@ export default function InferenceForm({ mode, run, busy, onResult, onCancel }) {
   return (
     <form onSubmit={submit} className="texture-form">
       <h2>{image ? "Image-to-3D" : "Text-to-3D"}</h2>
-      <p role="status">{nativeText ? "Offline native composition uses catalog presets and geometry components." :
+      <p role="status">{!image ? (capabilities?.prompt_synthesis === false ?
+        "Offline native composition uses catalog presets and geometry components." :
+        "Native composition checks prompts offline first. If Groq is configured, unrecognized prompts may be sent to Groq.") :
         remote ? (multi ? "Remote TripoSR requires one photo." : "Remote TripoSR is configured.") :
         multi && !available ? "Multi-view reconstruction requires a configured local adapter." :
         capabilities?.message ?? "Checking inference availability..."}</p>
@@ -125,25 +125,17 @@ export default function InferenceForm({ mode, run, busy, onResult, onCancel }) {
           </figure>)}
         </div>
       </> : <>
-        <label htmlFor="text-provider">Text-to-3D engine</label>
-        <select id="text-provider" value={textProvider} disabled={busy}
-          onChange={event => setTextProvider(event.target.value)}>
-          <option value="native">Native composition (offline)</option>
-          <option value="shap-e">Local Shap-E</option>
-        </select>
         <label htmlFor="shape-prompt">Describe your 3D object</label>
         <textarea id="shape-prompt" value={prompt} rows={4} maxLength={500} disabled={busy}
-          placeholder={nativeText ? "A red ceramic pot on a wooden table beside a steel lamp" : undefined}
+          placeholder="A red ceramic pot on a wooden table beside a steel lamp"
           onChange={event => setPrompt(event.target.value)} />
-        {nativeText ? <>
-          <small>Use up to four named objects. Describe colors, materials, dimensions, and relations such as on, beside, or attached to.</small>
-          <div className="native-dimensions text-native-options">
-            <label>Seed <input type="number" min="0" max="4294967295" step="1" value={seed}
-              disabled={busy} onChange={event => setSeed(event.target.value)} /></label>
-            <label>QEM triangle budget <input type="number" min="4" max="12000" step="1" value={triangleBudget}
-              disabled={busy} onChange={event => setTriangleBudget(event.target.value)} /></label>
-          </div>
-        </> : <small>Local Shap-E geometry with procedural PBR materials.</small>}
+        <small>Describe up to four objects in English, Hindi, or Hinglish. Include colors, materials, dimensions, or placement.</small>
+        <div className="native-dimensions text-native-options">
+          <label>Seed <input type="number" min="0" max="4294967295" step="1" value={seed}
+            disabled={busy} onChange={event => setSeed(event.target.value)} /></label>
+          <label>QEM triangle budget <input type="number" min="4" max="12000" step="1" value={triangleBudget}
+            disabled={busy} onChange={event => setTriangleBudget(event.target.value)} /></label>
+        </div>
       </>}
       <button type="submit" disabled={busy || !available ||
         (image ? !files.length || (remote && !consent) : prompt.trim().length < 3)}>

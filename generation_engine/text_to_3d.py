@@ -4,7 +4,10 @@ from uuid import uuid4
 
 from mesh_processing.validation import validate_mesh_file as validate_mesh_file
 from polygen_core import ARTIFACTS_DIR, normalize_prompt as normalize_prompt
-from generation_engine.model_loader import load_shap_e_models
+
+def load_shap_e_models():
+    """Retain the legacy decoder's injection point for compatibility."""
+    raise RuntimeError("Local Shap-E model loading has been retired.")
 
 
 def build_output_path(prompt: str, output_dir: Path = ARTIFACTS_DIR) -> Path:

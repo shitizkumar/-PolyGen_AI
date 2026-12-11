@@ -20,8 +20,11 @@ class Meter:
     identifier: str | None = None
 
     def reserve(self, engine):
-        price = (settings.remote_triposr_price_paise if engine == "remote-triposr"
-                 else settings.remote_texture_price_paise)
+        price = {
+            "remote-triposr": settings.remote_triposr_price_paise,
+            "remote-texture": settings.remote_texture_price_paise,
+            "groq-prompt": settings.groq_price_paise,
+        }[engine]
         try:
             self.identifier = self.store.reserve(self.claim,self.owner,engine,price,
                                                  settings.monthly_budget_paise,settings.user_monthly_remote_attempts)
@@ -41,9 +44,11 @@ def metered_job(store,claim):
             store.release(meter.identifier)
 
 
-def outbound(engine, method):
+def outbound(engine, method, *, require_meter=False):
     meter = _context.get()
     if meter is None:
+        if require_meter:
+            raise HTTPException(503, "Remote dispatch requires an active budget reservation.")
         return
     if method in ("POST","PUT") and meter.identifier is None:
         meter.reserve(engine)
